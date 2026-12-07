@@ -563,12 +563,18 @@ const threads = computed(() => {
 const openKeys = ref(new Set());
 const snippets = new Map();
 
+// The first line of a collapsed message: its own text, without the quoted reply and the "On ... wrote:" line,
+// with a space where a block or a line break ended, and short enough for one line.
 function snippet(m) {
     const key = `${m.folder}:${m.uid}`;
 
     if (! snippets.has(key)) {
-        const text = new DOMParser().parseFromString(sanitizeEmail(m.body), 'text/html').body.textContent ?? '';
-        snippets.set(key, text.replace(/\s+/g, ' ').trim().slice(0, 200));
+        const html = sanitizeEmail(m.body).replace(/<(br|\/p|\/div|\/li|\/tr|\/td|\/th|\/h[1-6])\b[^>]*>/gi, '$& ');
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        doc.querySelectorAll('blockquote, style, script').forEach((node) => node.remove());
+
+        const text = (doc.body.textContent ?? '').replace(/\s+/g, ' ').trim().replace(/\bOn\b.{0,200}\bwrote:\s*$/i, '').trim();
+        snippets.set(key, text.length > 140 ? `${text.slice(0, 140)}...` : text);
     }
 
     return snippets.get(key);
@@ -995,7 +1001,7 @@ onBeforeUnmount(() => {
                     </div>
                 </div>
 
-                <div class="min-h-0 flex-1 flex-col" :class="thread || loadingThread ? 'flex' : 'hidden lg:flex'">
+                <div class="min-h-0 min-w-0 flex-1 flex-col" :class="thread || loadingThread ? 'flex' : 'hidden lg:flex'">
                     <p v-if="loadingThread" class="p-6 text-sm text-muted-foreground">Loading...</p>
                     <template v-else-if="thread">
                         <div class="flex shrink-0 items-start justify-between gap-2 border-b p-3 sm:gap-4 sm:p-4">
@@ -1039,7 +1045,7 @@ onBeforeUnmount(() => {
                             </div>
                         </div>
 
-                        <div class="min-h-0 flex-1 space-y-3 overflow-y-auto p-2 sm:p-4">
+                        <div class="min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden p-2 sm:p-4">
                             <div v-for="m in thread" :id="`message-${messageKey(m)}`" :key="messageKey(m)" class="overflow-hidden rounded-xl border">
                                 <div
                                     class="flex items-start justify-between gap-2 px-3 py-2.5"
