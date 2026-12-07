@@ -74,6 +74,8 @@ services:
     ports:
       - "143:143"
       - "993:993"
+      # ManageSieve (user filters) for the admin panel, which runs on the host.
+      - "127.0.0.1:4190:4190"
     volumes:
       - vmail:/var/mail/vhosts
       - /etc/letsencrypt:/etc/letsencrypt:ro

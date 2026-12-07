@@ -7,6 +7,8 @@ RUN apt-get update \
         dovecot-lmtpd \
         dovecot-pgsql \
         dovecot-sieve \
+        dovecot-managesieved \
+        curl \
         gettext-base \
         netcat-openbsd \
         ca-certificates \
@@ -21,10 +23,14 @@ COPY dovecot-sql.conf.ext.template /etc/dovecot/dovecot-sql.conf.ext.template
 COPY master-users.template /etc/dovecot/master-users.template
 COPY 10-ssl.conf.template /etc/dovecot/conf.d/10-ssl.conf.template
 COPY sieve/ /etc/dovecot/sieve/
-RUN chown -R vmail:vmail /etc/dovecot/sieve
+COPY sieve-pipe/ /usr/lib/dovecot/sieve-pipe/
+# Compiled here so no script is ever compiled at delivery time (the directory is read-only for the mail processes).
+RUN chmod +x /usr/lib/dovecot/sieve-pipe/*.sh \
+    && for f in /etc/dovecot/sieve/*.sieve; do sievec "$f"; done \
+    && chown -R vmail:vmail /etc/dovecot/sieve
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
-EXPOSE 143 993 24 12345
+EXPOSE 143 993 24 4190 12345
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

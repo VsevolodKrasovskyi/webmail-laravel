@@ -365,6 +365,11 @@ The response must contain one item in `result`.
 - `No Cloudflare API key is connected`: add a key on the API keys page (administrators only).
 - The request goes through the public Cloudflare v4 API but was not tested against a live account in this repository, so try one domain first.
 
+## Spam learning and filters
+
+- **Spam learning**: when a message is moved or copied into Junk, in the webmail or any mail client, Dovecot hands it to rspamd as spam. A message moved out of Junk (not into Trash) is learned as not spam. rspamd's Bayes filter needs about 200 samples of each kind before it starts to score with them. The rspamd controller (port 11334) is not published and accepts the private Docker network without a password (`docker/rspamd/local.d/worker-controller.inc`), so do not publish that port without setting a password.
+- **Filters**: Dovecot runs the global spam rule first (mail with `X-Spam-Flag: YES` goes to Junk and is not filtered further), then the user's own Sieve script. The scripts are stored per mailbox in `/var/mail/vhosts/.sieve/<domain>/<user>` inside the `vmail` volume and are edited over ManageSieve on port 4190, which is published on the host's loopback only (for the admin panel). Do not open it in the firewall.
+
 ## Time zone
 
 Dates in the UI use `APP_TIMEZONE` from `admin/.env` (default `UTC`). The time picked in "Send later" is converted from the browser's time zone, so it is independent of this setting.

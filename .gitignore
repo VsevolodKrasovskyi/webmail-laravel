@@ -1,3 +1,5 @@
 .env
 .DS_Store
 .vscode
+# Local demo overrides (self-signed certificate)
+docker-compose.override.yml
