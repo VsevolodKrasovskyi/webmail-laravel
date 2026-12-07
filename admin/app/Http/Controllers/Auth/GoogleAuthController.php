@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
+use App\Http\Middleware\EnsureTwoFactor;
 use App\Models\Invitation;
 use App\Models\User;
 use Illuminate\Http\RedirectResponse;
@@ -59,7 +60,10 @@ class GoogleAuthController extends Controller
         Auth::login($user);
         request()->session()->regenerate();
 
-        // Two-factor authentication is asked for after this, as for a password sign-in.
+        // Google has already verified the person (and has its own 2-step verification),
+        // so the app's two-factor code is asked for password sign-ins only.
+        request()->session()->put(EnsureTwoFactor::SESSION_KEY, true);
+
         return redirect()->intended('/dashboard');
     }
 }

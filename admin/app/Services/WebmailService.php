@@ -21,6 +21,9 @@ class WebmailService
     /** Virtual folder: every message except Junk and Trash, like Gmail's "All Mail". */
     public const ALL_MAIL = '__ALL__';
 
+    /** Virtual folder: messages with the Flagged (star) flag from every folder except Junk and Trash. */
+    public const STARRED = '__STARRED__';
+
     /** Virtual folder backed by the scheduled_emails table, not IMAP. */
     public const SCHEDULED = '__SCHEDULED__';
 
@@ -49,7 +52,7 @@ class WebmailService
         $client = $this->imapClient($email, $password, $authUser);
         $client->connect();
 
-        $paths = $folderPath === self::ALL_MAIL
+        $paths = in_array($folderPath, [self::ALL_MAIL, self::STARRED], true)
             ? array_values(array_filter(
                 $client->getFolders()->map(fn ($f) => $f->path)->values()->all(),
                 fn ($path) => ! in_array($path, self::EXCLUDED_FROM_ALL, true),
@@ -68,6 +71,10 @@ class WebmailService
             // Newest first, so the limit keeps the latest messages, not the oldest.
             $query = $folder->messages()->all()->setFetchOrderDesc();
 
+            if ($folderPath === self::STARRED) {
+                $query = $query->where('FLAGGED');
+            }
+
             if (filled($search)) {
                 $query = $query->text($search);
             }
@@ -82,6 +89,7 @@ class WebmailService
                     'date' => $message->date?->toDate()?->format('d.m.Y H:i'),
                     'timestamp' => (int) $message->date?->toDate()?->getTimestamp(),
                     'seen' => $message->hasFlag('Seen'),
+                    'flagged' => $message->hasFlag('Flagged'),
                     'thread_key' => (string) ($message->references->first() ?: ($message->in_reply_to->first() ?: $message->message_id)),
                 ];
             }
@@ -122,9 +130,11 @@ class WebmailService
                     'from' => $this->decodeHeader((string) $m->from),
                     'to' => $this->decodeHeader((string) $m->to),
                     'date' => $m->date?->toDate()?->format('d.m.Y H:i'),
+                    'timestamp' => (int) $m->date?->toDate()?->getTimestamp(),
                     'body' => $body,
                     'message_id' => (string) $m->message_id,
                     'seen' => $m->hasFlag('Seen'),
+                    'flagged' => $m->hasFlag('Flagged'),
                     // Images already shown inside the body are not listed again.
                     'attachments' => $m->getAttachments()
                         ->reject(fn ($a) => in_array($a->id, $inlineIds, true))
@@ -469,7 +479,11 @@ class WebmailService
         // All mail covers every folder except Junk and Trash.
         $allUnread = array_sum(array_diff_key($unread, array_flip(self::EXCLUDED_FROM_ALL)));
 
-        return [['name' => self::ALL_MAIL, 'label' => 'All mail', 'standard' => true, 'virtual' => true, 'unread' => $allUnread], ...$folders];
+        return [
+            ['name' => self::ALL_MAIL, 'label' => 'All mail', 'standard' => true, 'virtual' => true, 'unread' => $allUnread],
+            ['name' => self::STARRED, 'label' => 'Starred', 'standard' => true, 'virtual' => true],
+            ...$folders,
+        ];
     }
 
     public function createFolder(string $email, string $password, string $name, ?string $authUser = null): void
@@ -525,6 +539,78 @@ class WebmailService
         $message = $folder->query()->getMessageByUid($uid);
         $message->unsetFlag('Seen');
         $client->disconnect();
+    }
+
+    /** What bulk() can do with a message. */
+    public const BULK_ACTIONS = ['read', 'unread', 'flag', 'unflag', 'delete', 'move', 'spam', 'notspam'];
+
+    /**
+     * One action on many messages over a single connection. "spam" moves to Junk and "notspam" back
+     * to the Inbox: the server learns from those moves (see docker/dovecot imapsieve), whichever
+     * client made them. Messages that are gone already are skipped.
+     *
+     * @param  array<int, array{uid:int, folder:string}>  $items
+     * @return int  How many messages were changed.
+     */
+    public function bulk(string $email, string $password, string $action, array $items, ?string $target = null, ?string $authUser = null): int
+    {
+        $client = $this->imapClient($email, $password, $authUser);
+        $client->connect();
+
+        $byFolder = [];
+        foreach ($items as $item) {
+            $byFolder[$item['folder']][] = (int) $item['uid'];
+        }
+
+        $destination = match ($action) {
+            'move' => $target,
+            'spam' => 'Junk',
+            'notspam' => 'INBOX',
+            'delete' => 'Trash',
+            default => null,
+        };
+
+        if ($destination && ! $client->getFolder($destination)) {
+            $client->createFolder($destination, false);
+        }
+
+        $changed = 0;
+
+        foreach ($byFolder as $path => $uids) {
+            $folder = $client->getFolder($path);
+
+            if (! $folder || ($destination && $destination === $path && $action !== 'delete')) {
+                continue;
+            }
+
+            foreach (array_unique($uids) as $uid) {
+                try {
+                    $message = $folder->query()->getMessageByUid($uid);
+                } catch (\Throwable) {
+                    continue;
+                }
+
+                if (! $message) {
+                    continue;
+                }
+
+                match ($action) {
+                    'read' => $message->setFlag('Seen'),
+                    'unread' => $message->unsetFlag('Seen'),
+                    'flag' => $message->setFlag('Flagged'),
+                    'unflag' => $message->unsetFlag('Flagged'),
+                    // Deleting from Trash or Junk is final, anywhere else it goes to Trash.
+                    'delete' => in_array($path, ['Trash', 'Junk'], true) ? $message->delete() : $message->move('Trash', true),
+                    default => $message->move($destination, true),
+                };
+
+                $changed++;
+            }
+        }
+
+        $client->disconnect();
+
+        return $changed;
     }
 
     /**

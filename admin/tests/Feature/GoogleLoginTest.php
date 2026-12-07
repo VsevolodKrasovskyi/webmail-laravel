@@ -77,12 +77,25 @@ class GoogleLoginTest extends TestCase
         $this->get('/dashboard')->assertOk();
     }
 
-    public function test_google_sign_in_asks_for_the_code_once_it_is_on(): void
+    public function test_google_sign_in_skips_the_code_even_when_two_factor_is_on(): void
     {
+        // Arrange: a user with two-factor turned on, who signs in with Google.
         User::factory()->withTwoFactor()->create(['email' => 'boss@example.com']);
         $this->googleReturns('boss@example.com');
 
+        // Act
         $this->get('/auth/google/callback');
+
+        // Assert: no redirect to the challenge page.
+        $this->get('/dashboard')->assertOk();
+    }
+
+    public function test_a_password_sign_in_still_asks_for_the_code_when_two_factor_is_on(): void
+    {
+        User::factory()->withTwoFactor()->create(['email' => 'boss@example.com', 'password' => 'correct-horse-battery']);
+
+        $this->post('/login', ['email' => 'boss@example.com', 'password' => 'correct-horse-battery']);
+
         $this->get('/dashboard')->assertRedirect('/two-factor/challenge');
     }
 }

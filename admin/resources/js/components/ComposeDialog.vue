@@ -1,6 +1,6 @@
 <script setup>
 import WebmailController from '@/actions/App/Http/Controllers/WebmailController';
-import { ref, computed, watch, onBeforeUnmount } from 'vue';
+import { ref, computed, watch, onBeforeUnmount, onMounted } from 'vue';
 import { toast } from 'vue-sonner';
 import { PaperclipIcon, XIcon, SendIcon, SaveIcon, CalendarClockIcon } from '@lucide/vue';
 import { fetchJson } from '../fetchJson';
@@ -10,20 +10,68 @@ import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import RecipientInput from '@/components/RecipientInput.vue';
+import ContactSuggestions from '@/components/ContactSuggestions.vue';
+import MailboxAvatar from '@/components/MailboxAvatar.vue';
+import { useContactSuggest } from '@/lib/contacts';
 import RichTextEditor from '@/components/RichTextEditor.vue';
 
 // Mounted fresh for every message (the parent keys it), so the form always starts from `initial`.
 const props = defineProps({
-    // { to, subject, body, cc, bcc, inReplyTo, draftId } from WebmailController@compose
+    // { to, subject, body, cc, bcc, inReplyTo, draftId, forward } from WebmailController@compose
     initial: { type: Object, default: () => ({}) },
     canSchedule: { type: Boolean, default: false },
+    // The mailbox signature (HTML), added below what is written and above a quoted message.
+    signature: { type: String, default: null },
 });
 
-// close: the dialog is gone; sent: a message went out or was scheduled, so the list is stale;
+// close: the dialog is gone; sent: a message was scheduled, so the list is stale; queue: the message to send (the page sends it after the Undo time);
 // draft: a draft was saved, which also changes the Drafts folder.
-const emit = defineEmits(['close', 'sent', 'draft']);
+const emit = defineEmits(['close', 'sent', 'draft', 'queue']);
+
+// Mailboxes of the same domains, offered as suggestions. A failed load only means no suggestions.
+const contacts = ref([]);
+// Forwarding: the original's attachments are downloaded and attached like files the user picked.
+const loadingForward = ref(Boolean(props.initial.forward?.attachments?.length));
+
+async function loadForwardAttachments() {
+    const { uid, folder, attachments: list } = props.initial.forward ?? {};
+    if (! list?.length) return;
+
+    try {
+        for (const a of list) {
+            const response = await fetch(`/webmail/messages/${uid}/attachments/${encodeURIComponent(a.id)}?folder=${encodeURIComponent(folder ?? 'INBOX')}`, { credentials: 'same-origin' });
+            if (! response.ok) throw new Error(a.name);
+            const blob = await response.blob();
+            addAttachments([new File([blob], a.name, { type: a.content_type || blob.type })]);
+        }
+    } catch (e) {
+        toast.error(`Could not attach ${e.message} from the original message`);
+    } finally {
+        loadingForward.value = false;
+    }
+}
+
+onMounted(async () => {
+    loadForwardAttachments();
+
+    try {
+        contacts.value = (await fetchJson('/webmail/contacts')).contacts ?? [];
+    } catch {
+        contacts.value = [];
+    }
+});
 
 const to = ref(props.initial.to ?? '');
+const toContact = computed(() => {
+    const address = to.value.trim().toLowerCase();
+    return address ? contacts.value.find((c) => c.name && c.email.toLowerCase() === address) ?? null : null;
+});
+const toInput = ref(null);
+const toSuggest = useContactSuggest({
+    contacts,
+    query: to,
+    onPick(contact) { to.value = contact.email; },
+});
 const ccList = ref([...(props.initial.cc ?? [])]);
 const bccList = ref([...(props.initial.bcc ?? [])]);
 const showCc = ref(ccList.value.length > 0);
@@ -31,9 +79,25 @@ const showBcc = ref(bccList.value.length > 0);
 const ccRef = ref(null);
 const bccRef = ref(null);
 const subject = ref(props.initial.subject ?? '');
-const body = ref(props.initial.body ?? '');
+// A draft or a message that came back from "Undo" already has its signature (or none on purpose).
+function withSignature(html) {
+    if (! props.signature || props.initial.draftId || props.initial.noSignature) return html;
+
+    const block = `<p></p>${props.signature}`;
+
+    // Replies and forwards start with an empty paragraph, the signature goes right after it, above the quote.
+    return html.startsWith('<p></p>') ? `<p></p>${block}${html.slice('<p></p>'.length)}` : `${block}${html}`;
+}
+
+const body = ref(withSignature(props.initial.body ?? ''));
 const inReplyTo = props.initial.inReplyTo ?? null;
 const attachments = ref([]);
+
+// Back from "Undo": the files that were attached come back too.
+for (const a of props.initial.restoreAttachments ?? []) {
+    const bytes = Uint8Array.from(atob(a.content), (c) => c.charCodeAt(0));
+    attachments.value.push({ file: new File([bytes], a.name, { type: a.contentType }), name: a.name, size: bytes.length });
+}
 const sending = ref(false);
 const draftId = ref(props.initial.draftId ?? null);
 const savingDraft = ref(false);
@@ -77,22 +141,35 @@ function draftSnapshot() {
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-// To and Subject are required for every action: send, schedule and save draft.
-function validate({ silent = false } = {}) {
+// A message has some content when the editor holds text or an image, or a file is attached.
+// A message has some content when the editor holds text or an image, or a file is attached.
+// The signature does not count: a message with nothing but a signature is empty.
+const plainText = (html) => (html ?? '').replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
+const imageCount = (html) => (String(html ?? '').match(/<img\b/gi) ?? []).length;
+
+function hasContent() {
+    const html = body.value ?? '';
+    const written = plainText(html).replace(plainText(props.signature), '').trim();
+
+    return written !== '' || imageCount(html) > imageCount(props.signature) || attachments.value.length > 0;
+}
+
+// To is required for every action. The subject is optional. Sending or scheduling also needs a message (a draft does not).
+function validate({ silent = false, needContent = false } = {}) {
     let message = null;
     let field = null;
 
     if (! EMAIL.test(to.value.trim())) {
         message = to.value.trim() ? 'Enter a valid recipient address' : 'Recipient (To) is required';
         field = 'compose-to';
-    } else if (! subject.value.trim()) {
-        message = 'Subject is required';
-        field = 'compose-subject';
+    } else if (needContent && ! hasContent()) {
+        message = 'Write a message or attach a file';
+        field = 'compose-editor';
     }
 
     if (message && ! silent) {
         toast.error(message);
-        document.getElementById(field)?.focus();
+        (document.getElementById(field) ?? document.querySelector('.ProseMirror'))?.focus();
     }
 
     return ! message;
@@ -200,7 +277,7 @@ async function buildPayload() {
 }
 
 async function schedule() {
-    if (! sendAt.value || ! validate()) return;
+    if (! sendAt.value || ! validate({ needContent: true })) return;
     sending.value = true;
     try {
         const payload = await buildPayload();
@@ -217,13 +294,11 @@ async function schedule() {
 }
 
 async function send() {
-    if (! validate()) return;
+    if (! validate({ needContent: true })) return;
     sending.value = true;
     try {
-        await fetchJson(WebmailController.send(), { body: await buildPayload() });
-        toast.success('Message sent');
-        emit('sent');
-        emit('close');
+        // The page sends it after a few seconds, so there is time to take it back (Undo).
+        emit('queue', await buildPayload());
     } catch (e) {
         toast.error(e.message);
     } finally {
@@ -248,7 +323,7 @@ function close() {
             @interact-outside.prevent
         >
             <div class="flex items-center gap-3 border-b px-4 py-3">
-                <DialogTitle class="text-base font-semibold">{{ inReplyTo ? 'Reply' : 'New message' }}</DialogTitle>
+                <DialogTitle class="text-base font-semibold">{{ initial.forward ? 'Forward' : inReplyTo ? 'Reply' : 'New message' }}</DialogTitle>
                 <DialogDescription class="sr-only">Write and send a message from this mailbox.</DialogDescription>
                 <p class="ml-auto text-xs text-muted-foreground">
                     <template v-if="savingDraft">Saving...</template>
@@ -262,16 +337,37 @@ function close() {
             <div class="min-h-0 flex-1 overflow-y-auto">
                 <div class="flex items-center gap-3 border-b px-4 py-1.5">
                     <label for="compose-to" class="w-14 shrink-0 text-sm text-muted-foreground">To<span class="ml-0.5 text-destructive" aria-hidden="true">*</span></label>
-                    <input
-                        id="compose-to"
-                        v-model="to"
-                        type="email"
-                        required
-                        aria-required="true"
-                        autocapitalize="off"
-                        placeholder="name@example.com"
-                        class="min-w-0 flex-1 bg-transparent py-2 text-sm outline-none placeholder:text-muted-foreground"
-                    />
+                    <div class="relative min-w-0 flex-1">
+                        <button
+                            v-if="toContact && ! toSuggest.focused.value"
+                            type="button"
+                            class="flex max-w-full items-center gap-2 py-1.5 text-left"
+                            :title="`${toContact.name} <${toContact.email}>`"
+                            @click="toInput?.focus()"
+                        >
+                            <MailboxAvatar :email="toContact.email" :name="toContact.name" size="xs" />
+                            <span class="truncate text-sm font-medium">{{ toContact.name }}</span>
+                            <span class="truncate text-xs text-muted-foreground">{{ toContact.email }}</span>
+                        </button>
+                        <input
+                            id="compose-to"
+                            ref="toInput"
+                            v-model="to"
+                            type="text"
+                            inputmode="email"
+                            required
+                            aria-required="true"
+                            autocapitalize="off"
+                            autocomplete="off"
+                            placeholder="name@example.com"
+                            class="w-full bg-transparent py-2 text-sm outline-none placeholder:text-muted-foreground"
+                            :class="toContact && ! toSuggest.focused.value ? 'sr-only' : ''"
+                            @focus="toSuggest.onFocus"
+                            @blur="toSuggest.onBlur"
+                            @keydown="toSuggest.onKeydown"
+                        />
+                        <ContactSuggestions :items="toSuggest.items.value" :active="toSuggest.active.value" @pick="toSuggest.pick" @hover="(i) => (toSuggest.active.value = i)" />
+                    </div>
                     <div class="flex shrink-0 gap-1 text-xs">
                         <button
                             v-if="! showCc"
@@ -290,7 +386,7 @@ function close() {
 
                 <div v-if="showCc" class="flex items-start gap-3 border-b px-4 py-1.5">
                     <label for="compose-cc" class="w-14 shrink-0 py-2 text-sm text-muted-foreground">Cc</label>
-                    <RecipientInput id="compose-cc" ref="ccRef" v-model="ccList" placeholder="Add Cc recipients" class="py-1" />
+                    <RecipientInput id="compose-cc" ref="ccRef" v-model="ccList" :contacts="contacts" placeholder="Add Cc recipients" class="py-1" />
                     <button type="button" class="mt-1.5 shrink-0 rounded-full p-1 text-muted-foreground transition hover:bg-accent hover:text-foreground" title="Remove Cc" aria-label="Remove Cc" @click="closeCc">
                         <XIcon class="size-4" />
                     </button>
@@ -298,19 +394,18 @@ function close() {
 
                 <div v-if="showBcc" class="flex items-start gap-3 border-b px-4 py-1.5">
                     <label for="compose-bcc" class="w-14 shrink-0 py-2 text-sm text-muted-foreground">Bcc</label>
-                    <RecipientInput id="compose-bcc" ref="bccRef" v-model="bccList" placeholder="Hidden recipients" class="py-1" />
+                    <RecipientInput id="compose-bcc" ref="bccRef" v-model="bccList" :contacts="contacts" placeholder="Hidden recipients" class="py-1" />
                     <button type="button" class="mt-1.5 shrink-0 rounded-full p-1 text-muted-foreground transition hover:bg-accent hover:text-foreground" title="Remove Bcc" aria-label="Remove Bcc" @click="closeBcc">
                         <XIcon class="size-4" />
                     </button>
                 </div>
 
                 <div class="flex items-center gap-3 border-b px-4 py-1.5">
-                    <label for="compose-subject" class="w-14 shrink-0 text-sm text-muted-foreground">Subject<span class="ml-0.5 text-destructive" aria-hidden="true">*</span></label>
+                    <label for="compose-subject" class="w-14 shrink-0 text-sm text-muted-foreground">Subject</label>
                     <input
                         id="compose-subject"
                         v-model="subject"
                         type="text"
-                        required
                         class="min-w-0 flex-1 bg-transparent py-2 text-sm font-medium outline-none"
                     />
                 </div>
@@ -362,12 +457,12 @@ function close() {
             </div>
 
             <div class="flex items-center justify-between gap-2 border-t bg-muted/20 px-3 py-3 sm:px-4">
-                <Button :disabled="sending" class="gap-2 rounded-full px-5" @click="send">
+                <Button :disabled="sending || loadingForward" class="gap-2 rounded-full px-5" :title="loadingForward ? 'Attaching files from the original message...' : undefined" @click="send">
                     <SendIcon class="size-4" />
                     {{ sending ? 'Sending...' : 'Send' }}
                 </Button>
                 <div class="flex items-center gap-1">
-                    <Button v-if="canSchedule" variant="ghost" size="sm" :disabled="sending" class="gap-2" title="Send later" @click="validate() && openScheduler()">
+                    <Button v-if="canSchedule" variant="ghost" size="sm" :disabled="sending || loadingForward" class="gap-2" title="Send later" @click="validate({ needContent: true }) && openScheduler()">
                         <CalendarClockIcon class="size-4" />
                         <span class="hidden sm:inline">Send later</span>
                     </Button>

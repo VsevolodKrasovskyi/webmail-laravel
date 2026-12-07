@@ -1,6 +1,6 @@
 <script setup>
 import { onBeforeUnmount, watch } from 'vue';
-import { useEditor, EditorContent } from '@tiptap/vue-3';
+import { useEditor, EditorContent, Extension } from '@tiptap/vue-3';
 import StarterKit from '@tiptap/starter-kit';
 import Underline from '@tiptap/extension-underline';
 import Link from '@tiptap/extension-link';
@@ -12,6 +12,8 @@ import { Button } from '@/components/ui/button';
 
 const props = defineProps({
     modelValue: { type: String, default: '' },
+    // A shorter writing area, for a signature.
+    compact: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(['update:modelValue']);
@@ -122,18 +124,76 @@ const ResizableImage = Image.extend({
     },
 });
 
+// A pasted table (a signature from another mail client) is flattened to one line per row, cells side by side.
+// The editor has no tables, so without this every cell would become a paragraph of its own.
+function flattenTables(html) {
+    if (! /<table/i.test(html)) return html;
+
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+
+    // Inner tables first.
+    for (const table of [...doc.querySelectorAll('table')].reverse()) {
+        const fragment = doc.createDocumentFragment();
+
+        for (const row of table.querySelectorAll('tr')) {
+            if (row.querySelector('tr')) continue; // a row that holds a nested table: its own rows are handled
+
+            const line = doc.createElement('p');
+            const cells = [...row.children];
+
+            cells.forEach((cell, index) => {
+                // Blocks inside a cell become inline, so the row stays on one line.
+                for (const block of [...cell.querySelectorAll('p, div')].reverse()) {
+                    const span = doc.createElement('span');
+                    span.innerHTML = `${block.innerHTML} `;
+                    block.replaceWith(span);
+                }
+                line.append(...cell.childNodes);
+                if (index < cells.length - 1) line.append(' ');
+            });
+
+            if (line.textContent.trim() || line.querySelector('img')) fragment.append(line);
+        }
+
+        table.replaceWith(fragment);
+    }
+
+    return doc.body.innerHTML;
+}
+
+// Paragraphs carry their own small bottom margin in the HTML, so the spacing seen here is what the
+// recipient gets (mail clients would add a full line of space between paragraphs otherwise).
+const TightParagraphs = Extension.create({
+    name: 'tightParagraphs',
+    addGlobalAttributes() {
+        return [{
+            types: ['paragraph'],
+            attributes: {
+                spacing: {
+                    default: 'tight',
+                    parseHTML: () => 'tight',
+                    renderHTML: () => ({ style: 'margin:0 0 0.6em 0' }),
+                },
+            },
+        }];
+    },
+});
+
 const editor = useEditor({
     content: props.modelValue,
     extensions: [
         StarterKit,
         Underline,
         Link.configure({ openOnClick: false }),
-        ResizableImage,
+        // Inline: an icon can sit in the same line as the text next to it.
+        ResizableImage.configure({ inline: true }),
+        TightParagraphs,
     ],
     editorProps: {
         attributes: {
-            class: 'prose prose-sm max-w-none min-h-[18rem] px-4 py-3 text-sm text-neutral-900 focus:outline-none',
+            class: `prose prose-sm max-w-none [&_p]:leading-snug ${props.compact ? 'min-h-[9rem]' : 'min-h-[18rem]'} px-4 py-3 text-sm text-neutral-900 focus:outline-none`,
         },
+        transformPastedHTML: flattenTables,
         handlePaste(view, event) {
             const files = Array.from(event.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'));
             if (files.length) {

@@ -18,6 +18,7 @@ use App\Http\Controllers\MailboxTotalsController;
 use App\Http\Controllers\SettingsController;
 use App\Http\Controllers\UserController;
 use App\Http\Controllers\WebmailController;
+use App\Http\Controllers\WebmailSettingsController;
 use Illuminate\Support\Facades\Route;
 
 Route::redirect('/', '/dashboard');
@@ -94,6 +95,16 @@ Route::middleware(['auth', 'verified', 'two-factor'])->group(function () {
     Route::prefix('webmail')->group(function () {
         Route::get('/', [WebmailController::class, 'index'])->name('webmail');
         Route::get('/compose', [WebmailController::class, 'compose'])->name('webmail.compose');
+        Route::get('/contacts', [WebmailController::class, 'contacts'])->name('webmail.contacts');
+        Route::get('/settings', [WebmailSettingsController::class, 'show']);
+        Route::put('/settings/signature', [WebmailSettingsController::class, 'updateSignature']);
+        Route::post('/rules', [WebmailSettingsController::class, 'storeRule']);
+        Route::put('/rules/{rule}', [WebmailSettingsController::class, 'updateRule']);
+        Route::delete('/rules/{rule}', [WebmailSettingsController::class, 'destroyRule']);
+        Route::get('/address-book', [WebmailController::class, 'addressBook']);
+        Route::post('/address-book', [WebmailController::class, 'storeContact']);
+        Route::put('/address-book/{contact}', [WebmailController::class, 'updateContact']);
+        Route::delete('/address-book/{contact}', [WebmailController::class, 'destroyContact']);
         Route::post('/logout', [WebmailController::class, 'logout'])->name('webmail.logout');
         Route::get('/folders', [WebmailController::class, 'folders']);
         Route::post('/folders', [WebmailController::class, 'storeFolder']);
@@ -102,6 +113,7 @@ Route::middleware(['auth', 'verified', 'two-factor'])->group(function () {
         Route::get('/messages', [WebmailController::class, 'messages']);
         Route::get('/messages/{uid}', [WebmailController::class, 'show']);
         Route::get('/messages/{uid}/attachments/{attachmentId}', [WebmailController::class, 'downloadAttachment']);
+        Route::post('/messages/bulk', [WebmailController::class, 'bulk']);
         Route::post('/messages/{uid}/delete', [WebmailController::class, 'destroyMessage']);
         Route::post('/messages/{uid}/unread', [WebmailController::class, 'markUnread']);
         Route::post('/messages/{uid}/move', [WebmailController::class, 'moveMessage']);

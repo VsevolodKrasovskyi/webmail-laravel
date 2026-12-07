@@ -2,17 +2,20 @@
 import { Head } from '@inertiajs/vue3';
 import WebmailController from '@/actions/App/Http/Controllers/WebmailController';
 import MailboxController from '@/actions/App/Http/Controllers/MailboxController';
-import { ref, computed, watch, onMounted, defineAsyncComponent } from 'vue';
-import { Link, router } from '@inertiajs/vue3';
+import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount, defineAsyncComponent } from 'vue';
+import { Link } from '@inertiajs/vue3';
 import { toast } from 'vue-sonner';
 import {
-    PenSquareIcon, RefreshCwIcon, LogOutIcon, ReplyIcon, Trash2Icon, FolderPlusIcon, FolderIcon,
+    PenSquareIcon, RefreshCwIcon, ReplyIcon, Trash2Icon, FolderPlusIcon, FolderIcon,
     InboxIcon, SendIcon, ShieldAlertIcon, XIcon, SearchIcon, ChevronRightIcon, MailIcon,
-    EraserIcon, PaperclipIcon, ArrowLeftIcon, FileTextIcon, ClockIcon, LayersIcon, XCircleIcon,
+    EraserIcon, PaperclipIcon, ArrowLeftIcon, FileTextIcon, ClockIcon, LayersIcon, XCircleIcon, ContactIcon, ForwardIcon, StarIcon, ShieldCheckIcon, SettingsIcon,
+    MailOpenIcon, FolderInputIcon, ChevronsUpDownIcon, ChevronsDownUpIcon,
 } from '@lucide/vue';
 import AppLayout from '../Layouts/AppLayout.vue';
 // Loaded on first use: it pulls in the rich text editor, which the inbox itself does not need.
 const ComposeDialog = defineAsyncComponent(() => import('@/components/ComposeDialog.vue'));
+const ContactsDialog = defineAsyncComponent(() => import('@/components/ContactsDialog.vue'));
+const SettingsDialog = defineAsyncComponent(() => import('@/components/SettingsDialog.vue'));
 import { fetchJson } from '../fetchJson';
 import { sanitizeEmail } from '@/lib/sanitizeEmail';
 import { avatarClass } from '@/lib/avatar';
@@ -22,6 +25,9 @@ import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
+    DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import {
     Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from '@/components/ui/dialog';
 import {
@@ -29,10 +35,14 @@ import {
     AlertDialogDescription, AlertDialogFooter, AlertDialogCancel,
 } from '@/components/ui/alert-dialog';
 
-defineProps({
+const props = defineProps({
     email: String,
     canSchedule: Boolean,
+    // HTML added to new messages, replies and forwards
+    signature: { type: String, default: null },
 });
+
+const signature = ref(props.signature);
 
 const FOLDER_ICONS = {
     INBOX: InboxIcon,
@@ -42,6 +52,7 @@ const FOLDER_ICONS = {
     Drafts: FileTextIcon,
     __SCHEDULED__: ClockIcon,
     __ALL__: LayersIcon,
+    __STARRED__: StarIcon,
 };
 
 const SCHEDULED = '__SCHEDULED__';
@@ -57,7 +68,31 @@ function extractEmail(address) {
     return match ? match[1] : (address ?? '');
 }
 
+// Names from the address book (and mailboxes of this server), by lower-case address. A saved name wins over the one in the message header.
+const contactNames = ref(new Map());
+
+async function loadContactNames() {
+    try {
+        const data = await fetchJson('/webmail/contacts');
+        contactNames.value = new Map((data.contacts ?? []).filter((c) => c.name).map((c) => [c.email.toLowerCase(), c.name]));
+    } catch {
+        // Without the address book the names from the message headers are shown.
+    }
+}
+
+function knownName(address) {
+    return contactNames.value.get(extractEmail(address).trim().toLowerCase()) ?? null;
+}
+
+// The recipient as shown under a message: a known name, else the address.
+function recipientLabel(address) {
+    return knownName(address) ?? (extractEmail(address) || '—');
+}
+
 function senderName(address) {
+    const known = knownName(address);
+    if (known) return known;
+
     const name = address?.match(/^"?([^"<]+?)"?\s*</)?.[1]?.trim();
     return name || extractEmail(address) || '(unknown)';
 }
@@ -78,6 +113,21 @@ function itemDate(item) {
         : item.date;
 }
 
+// "today", "3 days ago", later "2 months ago": counted in calendar days of the user's time zone.
+function agoLabel(item) {
+    if (! item.timestamp) return '';
+
+    const startOfDay = (date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    const days = Math.round((startOfDay(new Date()) - startOfDay(new Date(item.timestamp * 1000))) / 86_400_000);
+    const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'} ago`;
+
+    if (days <= 0) return 'today';
+    if (days < 60) return plural(days, 'day');
+    if (days < 730) return plural(Math.floor(days / 30), 'month');
+
+    return plural(Math.floor(days / 365), 'year');
+}
+
 function initials(address) {
     const source = senderName(address);
     const parts = source.split(/\s+/).filter(Boolean);
@@ -88,10 +138,6 @@ function initials(address) {
 
 function avatarColor(address) {
     return avatarClass(extractEmail(address) || address);
-}
-
-function logout() {
-    router.post(WebmailController.logout());
 }
 
 const DEFAULT_FOLDERS = [{ name: 'INBOX', label: 'Inbox', standard: true }];
@@ -187,7 +233,9 @@ async function emptyCurrentFolder() {
 }
 
 // ---- Drag and drop: move a message to another folder ----
+// What is being dragged: the row under the pointer, or, when that row is selected, every selected conversation together.
 const dragItem = ref(null);
+const dragItems = ref([]);
 const dragOverFolder = ref(null);
 
 // Queued (scheduled) messages are not IMAP messages, so they cannot be moved.
@@ -195,8 +243,7 @@ const canDrag = (item) => item.folder !== SCHEDULED;
 
 // Virtual folders (All mail, Scheduled) are views, and moving into the folder it is already in does nothing.
 function canDropOn(folder) {
-    const item = dragItem.value;
-    return !! item && ! folder.virtual && folder.name !== (item.folder ?? currentFolder.value);
+    return dragItems.value.length > 0 && ! folder.virtual && dragItems.value.some((i) => i.folder !== folder.name);
 }
 
 function folderState(folder) {
@@ -205,10 +252,10 @@ function folderState(folder) {
     return dragOverFolder.value === folder.name ? 'over' : 'target';
 }
 
-const isDragging = (item) => dragItem.value?.uid === item.uid && dragItem.value?.folder === item.folder;
+const isDragging = (item) => dragItems.value.some((i) => i.uid === item.uid && i.folder === (item.folder ?? currentFolder.value));
 
 // A small card that follows the pointer instead of the browser's faded copy of the row.
-function dragGhost(item) {
+function dragGhost(item, count = 1) {
     const ghost = document.createElement('div');
     ghost.style.cssText = 'position:fixed;top:-300px;left:-300px;display:flex;align-items:center;gap:10px;max-width:300px;'
         + 'padding:8px 14px 8px 8px;border-radius:14px;border:1px solid var(--border);background:var(--card);'
@@ -222,9 +269,14 @@ function dragGhost(item) {
     // textContent only: subjects and senders are untrusted.
     const text = document.createElement('span');
     text.style.cssText = 'display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
-    text.textContent = item.subject;
+    text.textContent = count > 1 ? `${count} messages` : item.subject;
 
     ghost.append(badge, text);
+
+    // Several messages look like a small pile.
+    if (count > 1) {
+        ghost.style.boxShadow = '4px 4px 0 -1px var(--card), 4px 4px 0 0 var(--border), 8px 8px 0 -1px var(--card), 8px 8px 0 0 var(--border), 0 12px 32px rgba(0,0,0,.45)';
+    }
     document.body.appendChild(ghost);
     return ghost;
 }
@@ -234,16 +286,25 @@ function onDragStart(event, item) {
         event.preventDefault();
         return;
     }
+
+    // Dragging a selected row takes the whole selection (all messages of the selected conversations).
+    const own = asItem(item);
+    const items = selected.value.has(threadKeyOf(item))
+        ? messages.value.filter((m) => selected.value.has(threadKeyOf(m)) && m.folder !== SCHEDULED).map(asItem)
+        : [own];
+
     dragItem.value = item;
+    dragItems.value = items;
     event.dataTransfer.effectAllowed = 'move';
     event.dataTransfer.setData('text/plain', item.subject ?? '');
-    const ghost = dragGhost(item);
+    const ghost = dragGhost(item, items.length);
     event.dataTransfer.setDragImage(ghost, 18, 18);
     setTimeout(() => ghost.remove(), 0);
 }
 
 function onDragEnd() {
     dragItem.value = null;
+    dragItems.value = [];
     dragOverFolder.value = null;
 }
 
@@ -264,25 +325,19 @@ function onFolderLeave(event, folder) {
 }
 
 async function dropOnFolder(targetPath) {
-    const item = dragItem.value;
+    const items = dragItems.value;
     const target = folders.value.find((f) => f.name === targetPath);
     onDragEnd();
-    const uid = item?.uid;
-    const from = item?.folder ?? currentFolder.value;
-    if (! uid || ! target || target.virtual || targetPath === from || from === SCHEDULED) {
-        return;
-    }
-    try {
-        await fetchJson(WebmailController.moveMessage(uid), {
-            body: { from, to: targetPath },
-        });
-        toast.success(`Moved to ${target.label}`);
-        if (thread.value?.some((m) => m.uid === uid)) {
-            thread.value = null;
-        }
-        loadMessages();
-    } catch (e) {
-        toast.error(e.message);
+
+    if (! items.length || ! target || target.virtual) return;
+
+    // Messages that are in that folder already stay where they are.
+    const movable = items.filter((i) => i.folder !== targetPath && i.folder !== SCHEDULED);
+    if (! movable.length) return;
+
+    if (await bulk('move', movable, { to: targetPath, quiet: true })) {
+        toast.success(`Moved ${movable.length > 1 ? `${movable.length} messages` : 'message'} to ${target.label}`);
+        selected.value = new Set();
     }
 }
 
@@ -297,21 +352,192 @@ watch(search, () => {
     searchTimeout = setTimeout(loadMessages, 300);
 });
 
-async function loadMessages() {
-    loadingMessages.value = true;
+const messageKey = (m) => `${m.folder}:${m.uid}`;
+// Changes the rows show: a refresh that brings none leaves the list (and its scroll position) alone.
+const listSignature = (list) => list.map((m) => `${messageKey(m)}:${m.seen ? 1 : 0}${m.flagged ? 1 : 0}${m.status ?? ''}`).join('|');
+
+// `silent`: the background refresh, no dimming of the list and no error toast.
+async function loadMessages({ silent = false } = {}) {
+    if (! silent) loadingMessages.value = true;
+    const folderAtStart = currentFolder.value;
+    const searchAtStart = search.value;
     try {
-        const query = { folder: currentFolder.value };
-        if (search.value) {
-            query.search = search.value;
+        const query = { folder: folderAtStart };
+        if (searchAtStart) {
+            query.search = searchAtStart;
         }
         const data = await fetchJson(WebmailController.messages({ query }));
-        messages.value = data.messages;
-        if (! search.value) refreshFolders();
+
+        // The user moved on while this was loading: this answer is for another view.
+        if (folderAtStart !== currentFolder.value || searchAtStart !== search.value) return;
+
+        const known = new Set(messages.value.map(messageKey));
+        const arrived = silent && known.size
+            ? data.messages.filter((m) => ! known.has(messageKey(m)) && ! m.seen && ! OUTGOING.includes(m.folder) && m.folder !== 'Junk')
+            : [];
+
+        if (listSignature(data.messages) !== listSignature(messages.value)) {
+            messages.value = data.messages;
+        }
+
+        // Drop selected conversations that are gone.
+        if (selected.value.size) {
+            const keys = new Set(data.messages.map(threadKeyOf));
+            selected.value = new Set([...selected.value].filter((k) => keys.has(k)));
+        }
+
+        if (! searchAtStart) refreshFolders();
+
+        if (arrived.length) {
+            toast(arrived.length === 1
+                ? `New message from ${senderName(arrived[0].from)}`
+                : `${arrived.length} new messages`, { description: arrived.length === 1 ? arrived[0].subject : undefined });
+        }
+    } catch (e) {
+        if (! silent) toast.error(e.message);
+    } finally {
+        if (! silent) loadingMessages.value = false;
+    }
+}
+
+// ---- Several conversations at once, the star and "this is spam" ----
+const threadKeyOf = (m) => m.thread_key || `uid:${m.uid}`;
+const selected = ref(new Set());
+const selecting = computed(() => selected.value.size > 0);
+
+function toggleSelect(t) {
+    const next = new Set(selected.value);
+    if (next.has(t.key)) next.delete(t.key); else next.add(t.key);
+    selected.value = next;
+}
+
+const allSelected = computed(() => threads.value.length > 0 && threads.value.every((t) => selected.value.has(t.key)));
+
+function toggleAll() {
+    selected.value = allSelected.value ? new Set() : new Set(threads.value.map((t) => t.key));
+}
+
+const asItem = (m) => ({ uid: m.uid, folder: m.folder ?? currentFolder.value });
+
+const BULK_DONE = {
+    read: 'Marked as read',
+    unread: 'Marked as unread',
+    flag: 'Starred',
+    unflag: 'Star removed',
+    delete: 'Deleted',
+    spam: 'Moved to Junk, the server learns from it',
+    notspam: 'Moved to Inbox, marked as not spam',
+};
+
+async function bulk(action, items, { to = null, quiet = false } = {}) {
+    // Queued (scheduled) messages only take "delete", which cancels them.
+    const real = action === 'delete' ? items : items.filter((i) => i.folder !== SCHEDULED);
+    if (! real.length) return false;
+
+    try {
+        await fetchJson('/webmail/messages/bulk', { method: 'POST', body: { action, items: real, to } });
     } catch (e) {
         toast.error(e.message);
-    } finally {
-        loadingMessages.value = false;
+        return false;
     }
+
+    if (! quiet) toast.success(action === 'move' ? `Moved to ${folders.value.find((f) => f.name === to)?.label ?? to}` : BULK_DONE[action]);
+
+    // A conversation that left this folder is closed.
+    if (['delete', 'move', 'spam', 'notspam'].includes(action)
+        && thread.value?.some((m) => real.some((i) => i.uid === m.uid && i.folder === (m.folder ?? currentFolder.value)))) {
+        thread.value = null;
+    }
+
+    await loadMessages({ silent: true });
+
+    return true;
+}
+
+async function bulkSelected(action, options = {}) {
+    const items = messages.value.filter((m) => selected.value.has(threadKeyOf(m))).map(asItem);
+    if (await bulk(action, items, options)) selected.value = new Set();
+}
+
+async function toggleStar(item) {
+    const next = ! item.flagged;
+    item.flagged = next;
+    if (! await bulk(next ? 'flag' : 'unflag', [asItem(item)], { quiet: true })) item.flagged = ! next;
+}
+
+const threadIsJunk = computed(() => thread.value?.at(-1)?.folder === 'Junk');
+const canReportSpam = computed(() => thread.value && ! [...OUTGOING, '__SCHEDULED__'].includes(thread.value.at(-1).folder));
+
+function reportSpam() {
+    bulk(threadIsJunk.value ? 'notspam' : 'spam', thread.value.map(asItem));
+}
+
+// ---- Refresh in the background, and mail that was just sent with a short chance to take it back ----
+const REFRESH_SECONDS = 30;
+let refreshTimer;
+
+function refreshQuietly() {
+    if (document.hidden || loadingMessages.value || search.value) return;
+    loadMessages({ silent: true });
+}
+
+const UNDO_SECONDS = 8;
+const pendingSends = new Map();
+let pendingId = 0;
+
+function warnBeforeLeaving(event) {
+    if (pendingSends.size) event.preventDefault();
+}
+
+function queueSend(payload) {
+    const id = ++pendingId;
+    const entry = { payload };
+    pendingSends.set(id, entry);
+    compose.value = null;
+
+    const toastId = toast('Sending message...', {
+        duration: UNDO_SECONDS * 1000,
+        action: { label: 'Undo', onClick: () => undoSend(id) },
+    });
+
+    entry.timer = setTimeout(async () => {
+        toast.dismiss(toastId);
+        try {
+            await fetchJson(WebmailController.send(), { body: payload });
+            toast.success('Message sent');
+            pendingSends.delete(id);
+            loadMessages({ silent: true });
+        } catch (e) {
+            pendingSends.delete(id);
+            toast.error(`Not sent: ${e.message}`);
+            reopenFrom(payload);
+        }
+    }, UNDO_SECONDS * 1000);
+}
+
+function undoSend(id) {
+    const entry = pendingSends.get(id);
+    if (! entry) return;
+    clearTimeout(entry.timer);
+    pendingSends.delete(id);
+    toast('Sending cancelled');
+    reopenFrom(entry.payload);
+}
+
+// The compose dialog again, with everything that was in it.
+function reopenFrom(payload) {
+    compose.value = {
+        key: ++composeKey,
+        to: payload.to,
+        cc: payload.cc,
+        bcc: payload.bcc,
+        subject: payload.subject,
+        body: payload.body,
+        inReplyTo: payload.in_reply_to,
+        draftId: payload.draft_id,
+        restoreAttachments: payload.attachments,
+        noSignature: true,
+    };
 }
 
 // Group the flat, newest-first message list into threads by References/In-Reply-To.
@@ -320,9 +546,10 @@ const threads = computed(() => {
     for (const item of messages.value) {
         const key = item.thread_key || `uid:${item.uid}`;
         if (! byKey.has(key)) {
-            byKey.set(key, { key, latest: item, count: 1, unread: ! item.seen });
+            byKey.set(key, { key, latest: item, items: [item], count: 1, unread: ! item.seen });
         } else {
             const t = byKey.get(key);
+            t.items.push(item);
             t.count += 1;
             t.unread = t.unread || ! item.seen;
         }
@@ -331,10 +558,48 @@ const threads = computed(() => {
     return sortOrder.value === 'oldest' ? list.reverse() : list;
 });
 
+// In a conversation the latest message is open, the earlier ones show a line of their text, like in Gmail.
+// A message is told apart by folder and uid: the uid alone repeats from folder to folder (Inbox 1, Sent 1).
+const openKeys = ref(new Set());
+const snippets = new Map();
+
+function snippet(m) {
+    const key = `${m.folder}:${m.uid}`;
+
+    if (! snippets.has(key)) {
+        const text = new DOMParser().parseFromString(sanitizeEmail(m.body), 'text/html').body.textContent ?? '';
+        snippets.set(key, text.replace(/\s+/g, ' ').trim().slice(0, 200));
+    }
+
+    return snippets.get(key);
+}
+
+function toggleMessage(m) {
+    const next = new Set(openKeys.value);
+    const key = messageKey(m);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    openKeys.value = next;
+}
+
+const allOpen = computed(() => !! thread.value && thread.value.every((m) => openKeys.value.has(messageKey(m))));
+
+function toggleAllMessages() {
+    openKeys.value = allOpen.value ? new Set([messageKey(thread.value.at(-1))]) : new Set(thread.value.map(messageKey));
+}
+
+// Conversations opened in the list to show their messages one by one.
+const expanded = ref(new Set());
+
+function toggleExpand(key) {
+    const next = new Set(expanded.value);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    expanded.value = next;
+}
+
 const thread = ref(null);
 const loadingThread = ref(false);
 
-async function openThread(item) {
+async function openThread(item, { focus = false } = {}) {
     const uid = item.uid;
     const folder = item.folder ?? currentFolder.value;
 
@@ -347,12 +612,19 @@ async function openThread(item) {
     try {
         const data = await fetchJson(WebmailController.show(uid, { query: { folder } }));
         thread.value = data.messages;
+        openKeys.value = new Set([messageKey(data.messages.at(-1)), ...(focus ? [`${folder}:${uid}`] : [])]);
         for (const m of messages.value) {
             if (m.uid === uid && m.folder === folder) {
                 m.seen = true;
             }
         }
         refreshFolders();
+
+        // Opened from one message of the list: bring that message into view.
+        if (focus) {
+            await nextTick();
+            document.getElementById(`message-${folder}:${uid}`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        }
     } catch (e) {
         toast.error(e.message);
     } finally {
@@ -408,6 +680,8 @@ async function confirmDeleteMessage() {
 
 // The compose dialog. `compose` holds its prefill while it is open; a new key per
 // message remounts it, so every message starts from a clean form.
+const showContacts = ref(false);
+const showSettings = ref(false);
 const compose = ref(null);
 const openingCompose = ref(false);
 let composeKey = 0;
@@ -440,9 +714,27 @@ function reply() {
     openCompose(last ? { quote_uid: last.uid, quote_folder: last.folder ?? currentFolder.value } : null);
 }
 
+function forward() {
+    const last = thread.value?.at(-1);
+    if (last) openCompose({ forward_uid: last.uid, quote_folder: last.folder ?? currentFolder.value });
+}
+
+// Names edited in the Contacts dialog show up at once.
+watch(showContacts, (isOpen) => { if (! isOpen) loadContactNames(); });
+
 onMounted(() => {
+    loadContactNames();
     loadFolders();
     loadMessages();
+    refreshTimer = setInterval(refreshQuietly, REFRESH_SECONDS * 1000);
+    document.addEventListener('visibilitychange', refreshQuietly);
+    window.addEventListener('beforeunload', warnBeforeLeaving);
+});
+
+onBeforeUnmount(() => {
+    clearInterval(refreshTimer);
+    document.removeEventListener('visibilitychange', refreshQuietly);
+    window.removeEventListener('beforeunload', warnBeforeLeaving);
 });
 </script>
 
@@ -468,9 +760,13 @@ onMounted(() => {
                         <PenSquareIcon class="size-4" />
                         Compose
                     </Button>
-                    <Button variant="ghost" size="sm" @click="logout">
-                        <LogOutIcon class="size-4" />
-                        <span class="hidden sm:inline">Sign out</span>
+                    <Button variant="ghost" size="sm" @click="showSettings = true">
+                        <SettingsIcon class="size-4" />
+                        <span class="hidden sm:inline">Settings</span>
+                    </Button>
+                    <Button variant="ghost" size="sm" @click="showContacts = true">
+                        <ContactIcon class="size-4" />
+                        <span class="hidden sm:inline">Contacts</span>
                     </Button>
                 </div>
             </div>
@@ -544,7 +840,29 @@ onMounted(() => {
                     class="min-h-0 flex-1 flex-col lg:w-96 lg:flex-none lg:border-r"
                     :class="thread || loadingThread ? 'hidden lg:flex' : 'flex'"
                 >
-                    <div class="flex items-center gap-2 border-b p-3">
+                    <div v-if="selecting" class="flex items-center gap-1 border-b p-3">
+                        <input type="checkbox" class="mr-1 size-4 shrink-0 cursor-pointer accent-primary" :checked="allSelected" aria-label="Select all" @change="toggleAll" />
+                        <span class="mr-auto min-w-0 truncate text-sm font-medium">{{ selected.size }} selected</span>
+                        <Button variant="ghost" size="icon-sm" title="Mark as read" @click="bulkSelected('read')"><MailOpenIcon class="size-4" /></Button>
+                        <Button variant="ghost" size="icon-sm" title="Mark as unread" @click="bulkSelected('unread')"><MailIcon class="size-4" /></Button>
+                        <Button variant="ghost" size="icon-sm" title="Star" @click="bulkSelected('flag')"><StarIcon class="size-4" /></Button>
+                        <DropdownMenu>
+                            <DropdownMenuTrigger as-child>
+                                <Button variant="ghost" size="icon-sm" title="Move to"><FolderInputIcon class="size-4" /></Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                                <DropdownMenuItem v-for="f in folders.filter((f) => ! f.virtual && f.name !== currentFolder)" :key="f.name" @select="bulkSelected('move', { to: f.name })">
+                                    <component :is="folderIcon(f.name)" class="size-4" />
+                                    {{ f.label }}
+                                </DropdownMenuItem>
+                            </DropdownMenuContent>
+                        </DropdownMenu>
+                        <Button v-if="currentFolder !== 'Junk'" variant="ghost" size="icon-sm" title="This is spam" @click="bulkSelected('spam')"><ShieldAlertIcon class="size-4" /></Button>
+                        <Button v-else variant="ghost" size="icon-sm" title="Not spam" @click="bulkSelected('notspam')"><ShieldCheckIcon class="size-4" /></Button>
+                        <Button variant="ghost" size="icon-sm" title="Delete" @click="bulkSelected('delete')"><Trash2Icon class="size-4 text-destructive" /></Button>
+                        <Button variant="ghost" size="icon-sm" title="Clear selection" @click="selected = new Set()"><XIcon class="size-4" /></Button>
+                    </div>
+                    <div v-else class="flex items-center gap-2 border-b p-3">
                         <div class="relative flex-1">
                             <SearchIcon class="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
                             <Input v-model="search" placeholder="Search mail" class="h-9 rounded-full bg-muted/50 pl-9 text-sm border-transparent" />
@@ -578,9 +896,8 @@ onMounted(() => {
                             leave-to-class="translate-x-6 opacity-0"
                             move-class="transition duration-200"
                         >
+                        <div v-for="t in threads" :key="t.key">
                         <div
-                            v-for="t in threads"
-                            :key="t.key"
                             :draggable="canDrag(t.latest)"
                             @dragstart="onDragStart($event, t.latest)"
                             @dragend="onDragEnd"
@@ -592,6 +909,16 @@ onMounted(() => {
                                 thread?.some((m) => m.uid === t.latest.uid && m.folder === t.latest.folder) ? 'bg-accent' : '',
                             ]"
                         >
+                            <input
+                                type="checkbox"
+                                draggable="false"
+                                class="mt-2.5 size-4 shrink-0 cursor-pointer accent-primary"
+                                :class="selecting ? '' : 'lg:opacity-0 lg:group-hover:opacity-100 lg:focus-visible:opacity-100'"
+                                :checked="selected.has(t.key)"
+                                :aria-label="`Select ${t.latest.subject}`"
+                                @click.stop
+                                @change="toggleSelect(t)"
+                            />
                             <span class="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-white" :class="avatarColor(counterpart(t.latest))">
                                 {{ initials(counterpart(t.latest)) }}
                             </span>
@@ -601,18 +928,41 @@ onMounted(() => {
                                         {{ counterpartName(t.latest) }}
                                         <span v-if="counterpart(t.latest)" class="font-normal text-muted-foreground">&lt;{{ extractEmail(counterpart(t.latest)) }}&gt;</span>
                                     </p>
-                                    <span class="shrink-0 text-xs text-muted-foreground">{{ itemDate(t.latest) }}</span>
+                                    <span class="shrink-0 text-xs text-muted-foreground">{{ itemDate(t.latest) }}<template v-if="agoLabel(t.latest)"> · {{ agoLabel(t.latest) }}</template></span>
                                 </div>
                                 <p class="flex items-center gap-1.5 truncate text-sm" :class="t.unread ? 'font-medium text-foreground' : 'text-muted-foreground'">
                                     <span v-if="t.unread" class="size-1.5 shrink-0 rounded-full bg-primary" />
                                     {{ t.latest.subject }}
-                                    <Badge v-if="t.count > 1" variant="secondary" class="shrink-0 rounded-full px-1.5 text-[10px]">{{ t.count }}</Badge>
+                                    <button
+                                        v-if="t.count > 1"
+                                        type="button"
+                                        draggable="false"
+                                        class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-secondary px-1.5 py-0.5 text-[10px] font-medium text-secondary-foreground transition hover:bg-accent-foreground/20"
+                                        :title="expanded.has(t.key) ? 'Hide the messages' : `Show ${t.count} messages`"
+                                        :aria-expanded="expanded.has(t.key)"
+                                        @click.stop="toggleExpand(t.key)"
+                                    >
+                                        {{ t.count }}
+                                        <ChevronRightIcon class="size-3 transition-transform" :class="expanded.has(t.key) ? 'rotate-90' : ''" />
+                                    </button>
                                     <Badge v-if="t.latest.status" :variant="t.latest.status === 'failed' ? 'destructive' : 'secondary'" class="shrink-0 rounded-full px-1.5 text-[10px] capitalize">
                                         {{ t.latest.status === 'pending' ? 'scheduled' : t.latest.status }}
                                     </Badge>
                                 </p>
-                                <p v-if="! OUTGOING.includes(t.latest.folder)" class="truncate text-xs text-muted-foreground">To: {{ extractEmail(t.latest.to) || '—' }}</p>
+                                <p v-if="! OUTGOING.includes(t.latest.folder)" class="truncate text-xs text-muted-foreground">To: {{ recipientLabel(t.latest.to) }}</p>
                             </div>
+                            <Button
+                                v-if="canDrag(t.latest)"
+                                variant="ghost"
+                                size="icon-sm"
+                                draggable="false"
+                                class="shrink-0"
+                                :class="t.latest.flagged ? '' : 'lg:opacity-0 lg:group-hover:opacity-100'"
+                                :title="t.latest.flagged ? 'Remove star' : 'Star'"
+                                @click.stop="toggleStar(t.latest)"
+                            >
+                                <StarIcon class="size-4" :class="t.latest.flagged ? 'fill-amber-400 text-amber-400' : 'text-muted-foreground'" />
+                            </Button>
                             <Button
                                 variant="ghost"
                                 size="icon-sm"
@@ -622,6 +972,20 @@ onMounted(() => {
                             >
                                 <Trash2Icon class="size-4 text-destructive" />
                             </Button>
+                        </div>
+                        <div v-if="t.count > 1 && expanded.has(t.key)" class="border-t bg-muted/20">
+                            <div
+                                v-for="m in t.items"
+                                :key="messageKey(m)"
+                                class="flex cursor-pointer items-center gap-2 py-2 pl-16 pr-4 text-sm transition hover:bg-accent"
+                                @click="openThread(m, { focus: true })"
+                            >
+                                <span class="size-1.5 shrink-0 rounded-full" :class="m.seen ? '' : 'bg-primary'" />
+                                <span class="min-w-0 flex-1 truncate" :class="m.seen ? 'text-muted-foreground' : 'font-medium'">{{ counterpartName(m) }}</span>
+                                <Badge v-if="OUTGOING.includes(m.folder)" variant="secondary" class="shrink-0 rounded-full px-1.5 text-[10px]">{{ m.folder === 'Drafts' ? 'Draft' : 'Sent' }}</Badge>
+                                <span class="shrink-0 text-xs text-muted-foreground">{{ itemDate(m) }}<template v-if="agoLabel(m)"> · {{ agoLabel(m) }}</template></span>
+                            </div>
+                        </div>
                         </div>
                         </TransitionGroup>
                         <div v-if="! loadingMessages && threads.length === 0" class="flex flex-col items-center gap-2 px-4 py-16 text-center text-sm text-muted-foreground">
@@ -649,49 +1013,82 @@ onMounted(() => {
                                 <XCircleIcon class="size-4" />
                                 Cancel sending
                             </Button>
-                            <Button v-else variant="outline" size="sm" class="shrink-0 gap-2 rounded-full" :disabled="openingCompose" @click="reply">
-                                <ReplyIcon class="size-4" />
-                                Reply
-                            </Button>
+                            <div v-else class="flex shrink-0 items-center gap-2">
+                                <Button
+                                    v-if="thread.length > 1"
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    :title="allOpen ? 'Collapse earlier messages' : 'Expand all messages'"
+                                    :aria-label="allOpen ? 'Collapse earlier messages' : 'Expand all messages'"
+                                    @click="toggleAllMessages"
+                                >
+                                    <component :is="allOpen ? ChevronsDownUpIcon : ChevronsUpDownIcon" class="size-4" />
+                                </Button>
+                                <Button variant="outline" size="sm" class="gap-2 rounded-full" :disabled="openingCompose" @click="reply">
+                                    <ReplyIcon class="size-4" />
+                                    Reply
+                                </Button>
+                                <Button variant="outline" size="sm" class="gap-2 rounded-full" :disabled="openingCompose" @click="forward">
+                                    <ForwardIcon class="size-4" />
+                                    Forward
+                                </Button>
+                                <Button v-if="canReportSpam" variant="outline" size="sm" class="gap-2 rounded-full" @click="reportSpam">
+                                    <component :is="threadIsJunk ? ShieldCheckIcon : ShieldAlertIcon" class="size-4" />
+                                    {{ threadIsJunk ? 'Not spam' : 'Spam' }}
+                                </Button>
+                            </div>
                         </div>
 
                         <div class="min-h-0 flex-1 space-y-3 overflow-y-auto p-2 sm:p-4">
-                            <div v-for="m in thread" :key="m.uid" class="overflow-hidden rounded-xl border">
-                                <div class="flex items-start justify-between gap-2 bg-muted/30 px-3 py-2.5">
-                                    <div class="flex min-w-0 flex-1 items-center gap-3 text-left">
+                            <div v-for="m in thread" :id="`message-${messageKey(m)}`" :key="messageKey(m)" class="overflow-hidden rounded-xl border">
+                                <div
+                                    class="flex items-start justify-between gap-2 px-3 py-2.5"
+                                    :class="openKeys.has(messageKey(m)) ? 'bg-muted/30' : 'cursor-pointer hover:bg-accent/40'"
+                                    @click="toggleMessage(m)"
+                                >
+                                    <div class="flex min-w-0 flex-1 items-start gap-3 text-left">
                                         <span class="flex size-7 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-white" :class="avatarColor(m.from)">
                                             {{ initials(m.from) }}
                                         </span>
-                                        <span class="min-w-0 flex-1 truncate text-sm">
-                                            <span class="font-medium">{{ senderName(m.from) }}</span>
-                                            <span class="ml-1 text-xs text-muted-foreground">&lt;{{ extractEmail(m.from) }}&gt;</span>
-                                            <span class="ml-2 text-xs text-muted-foreground">{{ itemDate(m) }}</span>
-                                            <span class="block text-xs text-muted-foreground">To: {{ extractEmail(m.to) || '—' }}</span>
-                                            <span v-if="m.status" class="block text-xs" :class="m.status === 'failed' ? 'text-destructive' : 'text-muted-foreground'">
+                                        <div class="min-w-0 flex-1 text-sm">
+                                            <p class="flex items-baseline gap-x-2">
+                                                <span class="truncate"><span class="font-medium">{{ senderName(m.from) }}</span>
+                                                <span v-if="openKeys.has(messageKey(m))" class="ml-1 text-xs text-muted-foreground">&lt;{{ extractEmail(m.from) }}&gt;</span></span>
+                                                <span class="ml-auto shrink-0 whitespace-nowrap text-xs text-muted-foreground">{{ itemDate(m) }}<template v-if="agoLabel(m)"> · {{ agoLabel(m) }}</template></span>
+                                            </p>
+                                            <p v-if="openKeys.has(messageKey(m))" class="truncate text-xs text-muted-foreground">To: {{ recipientLabel(m.to) }}</p>
+                                            <p v-else class="truncate text-xs text-muted-foreground">{{ snippet(m) || '(no text)' }}</p>
+                                            <p v-if="m.status" class="text-xs" :class="m.status === 'failed' ? 'text-destructive' : 'text-muted-foreground'">
                                                 {{ m.status === 'failed' ? `Failed: ${m.error ?? 'unknown error'}` : 'Waiting to be sent' }}
-                                            </span>
-                                        </span>
+                                            </p>
+                                        </div>
                                     </div>
-                                    <div class="flex shrink-0 gap-1">
-                                        <Button v-if="! OUTGOING.includes(m.folder)" variant="ghost" size="icon-sm" title="Mark as unread" @click="markUnread(m.uid, m.folder)">
+                                    <div class="flex shrink-0 items-center gap-1">
+                                        <PaperclipIcon v-if="! openKeys.has(messageKey(m)) && m.attachments?.length" class="size-3.5 text-muted-foreground" />
+                                        <Button v-if="canDrag(m)" variant="ghost" size="icon-sm" :title="m.flagged ? 'Remove star' : 'Star'" @click.stop="toggleStar(m)">
+                                            <StarIcon class="size-4" :class="m.flagged ? 'fill-amber-400 text-amber-400' : 'text-muted-foreground'" />
+                                        </Button>
+                                        <Button v-if="openKeys.has(messageKey(m)) && ! OUTGOING.includes(m.folder)" variant="ghost" size="icon-sm" title="Mark as unread" @click.stop="markUnread(m.uid, m.folder)">
                                             <MailIcon class="size-4" />
                                         </Button>
                                     </div>
                                 </div>
-                                <div class="min-h-[24rem] overflow-x-auto break-words bg-white p-4 text-sm text-neutral-900 [contain:paint] [&_img]:h-auto [&_img]:max-w-full" v-html="sanitizeEmail(m.body)"></div>
-                                <div v-if="m.attachments?.length" class="flex flex-wrap gap-2 border-t bg-muted/30 p-3">
-                                    <a
-                                        v-for="a in m.attachments"
-                                        :key="a.id"
-                                        :href="WebmailController.downloadAttachment.url({ uid: m.uid, attachmentId: encodeURIComponent(a.id) }, { query: { folder: m.folder } })"
-                                        target="_blank"
-                                        class="flex items-center gap-1.5 rounded-full border bg-background px-3 py-1.5 text-xs transition hover:bg-accent"
-                                    >
-                                        <PaperclipIcon class="size-3.5 text-muted-foreground" />
-                                        {{ a.name }}
-                                        <span class="text-muted-foreground">({{ formatSize(a.size) }})</span>
-                                    </a>
-                                </div>
+                                <template v-if="openKeys.has(messageKey(m))">
+                                    <div class="overflow-x-auto break-words bg-white p-4 text-sm text-neutral-900 [contain:paint] [&_img]:h-auto [&_img]:max-w-full" v-html="sanitizeEmail(m.body)"></div>
+                                    <div v-if="m.attachments?.length" class="flex flex-wrap gap-2 border-t bg-muted/30 p-3">
+                                        <a
+                                            v-for="a in m.attachments"
+                                            :key="a.id"
+                                            :href="WebmailController.downloadAttachment.url({ uid: m.uid, attachmentId: encodeURIComponent(a.id) }, { query: { folder: m.folder } })"
+                                            target="_blank"
+                                            class="flex items-center gap-1.5 rounded-full border bg-background px-3 py-1.5 text-xs transition hover:bg-accent"
+                                        >
+                                            <PaperclipIcon class="size-3.5 text-muted-foreground" />
+                                            {{ a.name }}
+                                            <span class="text-muted-foreground">({{ formatSize(a.size) }})</span>
+                                        </a>
+                                    </div>
+                                </template>
                             </div>
                         </div>
                     </template>
@@ -776,17 +1173,22 @@ onMounted(() => {
             >
                 <FolderIcon class="size-4 shrink-0 text-primary" />
                 <span class="shrink-0">Drop on a folder to move</span>
-                <span class="truncate text-muted-foreground">{{ dragItem.subject }}</span>
+                <span class="truncate text-muted-foreground">{{ dragItems.length > 1 ? `${dragItems.length} messages` : dragItem.subject }}</span>
             </div>
         </Transition>
+
+        <ContactsDialog v-if="showContacts" v-model:open="showContacts" />
+        <SettingsDialog v-if="showSettings" v-model:open="showSettings" :folders="folders" @signature="(html) => (signature = html)" />
 
         <ComposeDialog
             v-if="compose"
             :key="compose.key"
             :initial="compose"
             :can-schedule="canSchedule"
+            :signature="signature"
             @close="closeCompose"
             @sent="loadMessages"
+            @queue="queueSend"
             @draft="compose.draftSaved = true"
         />
     </AppLayout>

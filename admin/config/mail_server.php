@@ -58,4 +58,16 @@ return [
     */
     'imap_host' => env('IMAP_HOST', '127.0.0.1'),
     'smtp_host' => env('SMTP_HOST', '127.0.0.1'),
+
+    /*
+    |--------------------------------------------------------------------------
+    | ManageSieve (filters)
+    |--------------------------------------------------------------------------
+    |
+    | The admin panel uploads the filters of a mailbox to Dovecot over ManageSieve,
+    | published on the host's loopback like the other mail ports.
+    |
+    */
+    'sieve_host' => env('SIEVE_HOST', '127.0.0.1'),
+    'sieve_port' => (int) env('SIEVE_PORT', 4190),
 ];

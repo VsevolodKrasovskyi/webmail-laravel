@@ -2,7 +2,9 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Contact;
 use App\Models\Mailbox;
+use App\Models\WebmailSetting;
 use App\Models\ScheduledEmail;
 use App\Services\WebmailService;
 use Illuminate\Http\JsonResponse;
@@ -10,6 +12,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
 use Throwable;
@@ -34,6 +37,8 @@ class WebmailController extends Controller
         return Inertia::render('Webmail', [
             'email' => $credentials['email'],
             'canSchedule' => filled(config('mail_server.dovecot_master_password')),
+            // Inserted into new messages by the compose dialog.
+            'signature' => WebmailSetting::where('mailbox_email', $credentials['email'])->value('signature'),
         ]);
     }
 
@@ -56,6 +61,7 @@ class WebmailController extends Controller
         $draftId = null;
         $cc = [];
         $bcc = [];
+        $forward = null;
 
         if ($draftUid = $request->query('draft_uid')) {
             try {
@@ -95,15 +101,176 @@ class WebmailController extends Controller
             }
         }
 
+        // Forward: the chosen message of a thread, quoted below a header block, with its attachments
+        // (the dialog fetches those, so they go out like files the user attached).
+        $forwardUid = $request->query('forward_uid');
+
+        if ($forwardUid && ! $draftId) {
+            try {
+                $thread = $this->webmail->getThread(
+                    $credentials['email'], $credentials['password'], (int) $forwardUid, $quoteFolder, $credentials['auth_user'] ?? null,
+                );
+                $message = collect($thread)->firstWhere('uid', (int) $forwardUid) ?? end($thread);
+
+                if ($message) {
+                    $subject = preg_match('/^(fwd?|fw):/i', $message['subject']) ? $message['subject'] : "Fwd: {$message['subject']}";
+                    $body = '<p></p><p>---------- Forwarded message ----------<br>'
+                        .'From: '.e($message['from']).'<br>'
+                        .'Date: '.e((string) $message['date']).'<br>'
+                        .'Subject: '.e($message['subject']).'<br>'
+                        .'To: '.e($message['to']).'</p>'
+                        .'<blockquote>'.$message['body'].'</blockquote>';
+                    $forward = [
+                        'uid' => $message['uid'],
+                        'folder' => $message['folder'] ?? $quoteFolder,
+                        'attachments' => $message['attachments'],
+                    ];
+                }
+            } catch (Throwable) {
+                // Fall back to a blank compose rather than blocking the dialog.
+            }
+        }
+
         return response()->json([
             'to' => $to,
             'subject' => $subject,
             'body' => $body,
+            'forward' => $forward,
             'cc' => $cc,
             'bcc' => $bcc,
             'inReplyTo' => $inReplyTo,
             'draftId' => $draftId,
         ]);
+    }
+
+    /**
+     * Suggestions for the compose dialog: the saved contacts of the open mailbox, then the active
+     * mailboxes on the domains of every mailbox the signed-in user can reach (all of them for an
+     * administrator). The open mailbox itself is left out, and an address is listed once.
+     */
+    public function contacts(Request $request): JsonResponse
+    {
+        $credentials = $this->credentials($request);
+
+        if (! $credentials) {
+            return response()->json(['error' => 'not_connected'], 401);
+        }
+
+        $user = $request->user();
+        $own = $credentials['email'];
+
+        $saved = Contact::where('mailbox_email', $own)->orderBy('email')->get(['email', 'name']);
+
+        $query = Mailbox::query()->where('is_active', true)->where('email', '!=', $own);
+
+        if (! $user->isAdmin()) {
+            $query->whereIn('domain_id', Mailbox::visibleTo($user)->select('domain_id'));
+        }
+
+        $contacts = $saved
+            ->concat($query->orderBy('email')->get(['email', 'name']))
+            ->unique(fn ($c) => strtolower($c->email))
+            ->map(fn ($c) => ['email' => $c->email, 'name' => $c->name])
+            ->values()
+            ->all();
+
+        return response()->json(['contacts' => $contacts]);
+    }
+
+    /** The saved address book of the open mailbox, for the Contacts dialog: searchable and paged. */
+    public function addressBook(Request $request): JsonResponse
+    {
+        $credentials = $this->credentials($request);
+
+        if (! $credentials) {
+            return response()->json(['error' => 'not_connected'], 401);
+        }
+
+        $search = trim((string) $request->query('search', ''));
+        $perPage = in_array((int) $request->query('per_page'), [5, 10, 20, 50], true) ? (int) $request->query('per_page') : 10;
+
+        $page = Contact::where('mailbox_email', $credentials['email'])
+            ->when($search !== '', fn ($q) => $q->where(fn ($q) => $q->whereLike('email', "%{$search}%")->orWhereLike('name', "%{$search}%")))
+            ->orderByRaw('lower(coalesce(name, email))')
+            ->paginate($perPage, ['id', 'email', 'name']);
+
+        return response()->json([
+            'contacts' => $page->items(),
+            'meta' => collect($page->toArray())->only(['current_page', 'last_page', 'per_page', 'from', 'to', 'total'])->all(),
+        ]);
+    }
+
+    public function storeContact(Request $request): JsonResponse
+    {
+        $credentials = $this->credentials($request);
+
+        if (! $credentials) {
+            return response()->json(['error' => 'not_connected'], 401);
+        }
+
+        $data = $this->validatedContact($request, $credentials['email']);
+
+        if (! is_array($data)) {
+            return $data;
+        }
+
+        $contact = Contact::create($data + ['mailbox_email' => $credentials['email']]);
+
+        return response()->json(['contact' => $contact->only(['id', 'email', 'name'])], 201);
+    }
+
+    public function updateContact(Request $request, int $contact): JsonResponse
+    {
+        $credentials = $this->credentials($request);
+
+        if (! $credentials) {
+            return response()->json(['error' => 'not_connected'], 401);
+        }
+
+        $model = Contact::where('mailbox_email', $credentials['email'])->findOrFail($contact);
+        $data = $this->validatedContact($request, $credentials['email'], $model->id);
+
+        if (! is_array($data)) {
+            return $data;
+        }
+
+        $model->update($data);
+
+        return response()->json(['contact' => $model->only(['id', 'email', 'name'])]);
+    }
+
+    public function destroyContact(Request $request, int $contact): JsonResponse
+    {
+        $credentials = $this->credentials($request);
+
+        if (! $credentials) {
+            return response()->json(['error' => 'not_connected'], 401);
+        }
+
+        Contact::where('mailbox_email', $credentials['email'])->findOrFail($contact)->delete();
+
+        return response()->json(['ok' => true]);
+    }
+
+    /** The cleaned fields, or a 422 response with the first problem as `error` (what the dialog shows). */
+    private function validatedContact(Request $request, string $mailboxEmail, ?int $ignoreId = null): array|JsonResponse
+    {
+        $request->merge(['email' => strtolower(trim((string) $request->input('email')))]);
+
+        $validator = validator($request->all(), [
+            'email' => ['required', 'email', 'max:255', Rule::unique('contacts', 'email')
+                ->where('mailbox_email', $mailboxEmail)->ignore($ignoreId)],
+            'name' => ['nullable', 'string', 'max:255'],
+        ], ['email.unique' => 'This address is already in your contacts.']);
+
+        if ($validator->fails()) {
+            return response()->json(['error' => $validator->errors()->first()], 422);
+        }
+
+        $data = $validator->validated();
+        $data['name'] = filled($data['name'] ?? null) ? trim($data['name']) : null;
+
+        return $data;
     }
 
     private function extractEmailAddress(string $address): string
@@ -163,6 +330,8 @@ class WebmailController extends Controller
         if ($folder === WebmailService::SCHEDULED) {
             return response()->json(['messages' => $this->scheduledItems($credentials['email'], $search)]);
         }
+
+        // Starred is a view over IMAP flags, the queued messages have none.
 
         try {
             $messages = $this->webmail->listMessages(
@@ -255,6 +424,56 @@ class WebmailController extends Controller
             );
 
             return response()->json(['ok' => true]);
+        } catch (Throwable $e) {
+            return response()->json(['error' => $e->getMessage()], 500);
+        }
+    }
+
+    /**
+     * One action on many messages (the list selection, the star, "this is spam"). Queued (scheduled)
+     * messages only take "delete" (it cancels them), the other actions skip them.
+     */
+    public function bulk(Request $request): JsonResponse
+    {
+        $credentials = $this->credentials($request);
+
+        if (! $credentials) {
+            return response()->json(['error' => 'not_connected'], 401);
+        }
+
+        $data = $request->validate([
+            'action' => ['required', Rule::in(WebmailService::BULK_ACTIONS)],
+            'items' => ['required', 'array', 'min:1', 'max:200'],
+            'items.*.uid' => ['required', 'integer'],
+            'items.*.folder' => ['required', 'string', 'max:255'],
+            'to' => ['required_if:action,move', 'nullable', 'string', 'max:255'],
+        ]);
+
+        if ($data['action'] === 'move' && in_array($data['to'], [WebmailService::ALL_MAIL, WebmailService::STARRED, WebmailService::SCHEDULED], true)) {
+            return response()->json(['error' => 'Choose a real folder.'], 422);
+        }
+
+        $items = collect($data['items']);
+        $virtual = [WebmailService::SCHEDULED, WebmailService::ALL_MAIL, WebmailService::STARRED];
+        $changed = 0;
+
+        if ($data['action'] === 'delete') {
+            foreach ($items->where('folder', WebmailService::SCHEDULED) as $item) {
+                $this->ownScheduled($credentials['email'], (int) $item['uid'])->delete();
+                $changed++;
+            }
+        }
+
+        $imapItems = $items->reject(fn ($i) => in_array($i['folder'], $virtual, true))->values()->all();
+
+        try {
+            if ($imapItems) {
+                $changed += $this->webmail->bulk(
+                    $credentials['email'], $credentials['password'], $data['action'], $imapItems, $data['to'] ?? null, $credentials['auth_user'] ?? null,
+                );
+            }
+
+            return response()->json(['ok' => true, 'changed' => $changed]);
         } catch (Throwable $e) {
             return response()->json(['error' => $e->getMessage()], 500);
         }
@@ -399,7 +618,7 @@ class WebmailController extends Controller
 
         $data = $request->validate([
             'to' => ['required', 'email'],
-            'subject' => ['required', 'string', 'max:255'],
+            'subject' => ['nullable', 'string', 'max:255'],
             'body' => ['required', 'string'],
             'cc' => ['nullable', 'array'],
             'cc.*' => ['email'],
@@ -418,7 +637,7 @@ class WebmailController extends Controller
                 $credentials['email'],
                 $credentials['password'],
                 $data['to'],
-                $data['subject'],
+                $data['subject'] ?? '',
                 $data['body'],
                 $data['cc'] ?? [],
                 $data['in_reply_to'] ?? null,
@@ -444,7 +663,7 @@ class WebmailController extends Controller
 
         $data = $request->validate([
             'to' => ['required', 'email'],
-            'subject' => ['required', 'string', 'max:255'],
+            'subject' => ['nullable', 'string', 'max:255'],
             'body' => ['nullable', 'string'],
             'cc' => ['nullable', 'array'],
             'cc.*' => ['email'],
@@ -492,7 +711,7 @@ class WebmailController extends Controller
 
         $data = $request->validate([
             'to' => ['required', 'email'],
-            'subject' => ['required', 'string', 'max:255'],
+            'subject' => ['nullable', 'string', 'max:255'],
             'body' => ['required', 'string'],
             'cc' => ['nullable', 'array'],
             'cc.*' => ['email'],
@@ -512,7 +731,7 @@ class WebmailController extends Controller
             'to' => $data['to'],
             'cc' => $data['cc'] ?? [],
             'bcc' => $data['bcc'] ?? [],
-            'subject' => $data['subject'],
+            'subject' => $data['subject'] ?? '',
             'body' => $data['body'],
             'in_reply_to' => $data['in_reply_to'] ?? null,
             'attachments' => $data['attachments'] ?? [],

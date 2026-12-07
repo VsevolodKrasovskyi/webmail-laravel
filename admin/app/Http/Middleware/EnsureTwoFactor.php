@@ -8,7 +8,7 @@ use Symfony\Component\HttpFoundation\Response;
 
 /**
  * Two-factor authentication is optional. Once a user turned it on, a code is asked once per
- * session, whether they signed in with a password or with Google.
+ * session when they sign in with a password. A Google sign-in skips it (see GoogleAuthController).
  */
 class EnsureTwoFactor
 {

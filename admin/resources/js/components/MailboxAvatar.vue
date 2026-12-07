@@ -7,7 +7,7 @@ defineProps({
     size: { type: String, default: 'md' },
 });
 
-const sizes = { sm: 'size-8 text-xs', md: 'size-10 text-sm' };
+const sizes = { xs: 'size-7 text-[10px]', sm: 'size-8 text-xs', md: 'size-10 text-sm' };
 </script>
 
 <template>
