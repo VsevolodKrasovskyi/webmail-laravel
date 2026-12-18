@@ -143,6 +143,8 @@ function avatarColor(address) {
 const DEFAULT_FOLDERS = [{ name: 'INBOX', label: 'Inbox', standard: true }];
 const folders = ref(DEFAULT_FOLDERS);
 const sidebarCollapsed = ref(false);
+// Phones only: the folder list is folded into one bar that shows the current folder.
+const mobileFoldersOpen = ref(false);
 const currentFolder = ref('INBOX');
 
 async function loadFolders() {
@@ -169,6 +171,7 @@ const unreadLabel = (count) => (count > 9 ? '9+' : String(count));
 
 function selectFolder(path) {
     currentFolder.value = path;
+    mobileFoldersOpen.value = false;
     thread.value = null;
     loadMessages();
 }
@@ -779,9 +782,19 @@ onBeforeUnmount(() => {
 
             <div class="flex h-[calc(100dvh-15rem)] min-h-[24rem] flex-col overflow-hidden rounded-2xl border bg-card lg:h-[75vh] lg:min-h-[32rem] lg:flex-row">
                 <nav
-                    class="flex shrink-0 flex-row gap-1 overflow-x-auto border-b p-2 transition-[width] lg:flex-col lg:gap-0 lg:space-y-0.5 lg:overflow-y-auto lg:overflow-x-hidden lg:border-b-0 lg:border-r lg:p-3"
-                    :class="sidebarCollapsed ? 'lg:w-16 lg:p-2' : 'lg:w-56'"
+                    class="shrink-0 flex-col gap-1 border-b p-2 transition-[width] lg:flex lg:gap-0 lg:space-y-0.5 lg:overflow-y-auto lg:overflow-x-hidden lg:border-b-0 lg:border-r lg:p-3"
+                    :class="[sidebarCollapsed ? 'lg:w-16 lg:p-2' : 'lg:w-56', thread || loadingThread ? 'hidden' : 'flex', mobileFoldersOpen ? 'max-h-[50%] overflow-y-auto' : '']"
                 >
+                    <button
+                        type="button"
+                        class="flex items-center gap-2.5 rounded-full px-3 py-2 text-left text-sm font-medium text-primary lg:hidden"
+                        :aria-expanded="mobileFoldersOpen"
+                        @click="mobileFoldersOpen = ! mobileFoldersOpen"
+                    >
+                        <component :is="folderIcon(currentFolder)" class="size-4 shrink-0" />
+                        <span class="min-w-0 flex-1 truncate">{{ folders.find((f) => f.name === currentFolder)?.label ?? 'Folders' }}</span>
+                        <ChevronRightIcon class="size-4 shrink-0 transition-transform" :class="mobileFoldersOpen ? '-rotate-90' : 'rotate-90'" />
+                    </button>
                     <button
                         @click="sidebarCollapsed = ! sidebarCollapsed"
                         class="mb-1 hidden items-center justify-center rounded-full p-2 text-muted-foreground transition hover:bg-accent lg:flex"
@@ -793,8 +806,9 @@ onBeforeUnmount(() => {
                     <div
                         v-for="folder in folders"
                         :key="folder.name"
-                        class="group/folder flex shrink-0 items-center rounded-full outline-offset-0 transition duration-150"
+                        class="group/folder shrink-0 items-center rounded-full outline-offset-0 transition duration-150 lg:flex"
                         :class="[
+                            mobileFoldersOpen ? 'flex' : 'hidden',
                             currentFolder === folder.name ? 'bg-primary/10' : 'hover:bg-accent',
                             folderState(folder) === 'target' ? 'bg-primary/5 outline-dashed outline-1 outline-primary/40' : '',
                             folderState(folder) === 'over' ? 'scale-[1.03] bg-primary/15 shadow-sm outline outline-2 outline-primary' : '',
@@ -834,8 +848,8 @@ onBeforeUnmount(() => {
                     <button
                         @click="creatingFolder = true"
                         title="New folder"
-                        class="flex shrink-0 items-center gap-2.5 whitespace-nowrap rounded-full px-3 py-2 text-left text-sm text-muted-foreground transition hover:bg-accent lg:mt-1 lg:w-full"
-                        :class="sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''"
+                        class="shrink-0 items-center gap-2.5 whitespace-nowrap rounded-full px-3 py-2 text-left text-sm text-muted-foreground transition hover:bg-accent lg:mt-1 lg:flex lg:w-full"
+                        :class="[mobileFoldersOpen ? 'flex' : 'hidden', sidebarCollapsed ? 'lg:justify-center lg:px-0' : '']"
                     >
                         <FolderPlusIcon class="size-4 shrink-0" />
                         <span :class="{ 'lg:hidden': sidebarCollapsed }">New folder</span>
@@ -1004,11 +1018,11 @@ onBeforeUnmount(() => {
                 <div class="min-h-0 min-w-0 flex-1 flex-col" :class="thread || loadingThread ? 'flex' : 'hidden lg:flex'">
                     <p v-if="loadingThread" class="p-6 text-sm text-muted-foreground">Loading...</p>
                     <template v-else-if="thread">
-                        <div class="flex shrink-0 items-start justify-between gap-2 border-b p-3 sm:gap-4 sm:p-4">
+                        <div class="flex shrink-0 flex-wrap items-start gap-2 border-b p-3 sm:flex-nowrap sm:justify-between sm:gap-4 sm:p-4">
                             <Button variant="ghost" size="icon-sm" class="shrink-0 lg:hidden" aria-label="Back to list" @click="thread = null">
                                 <ArrowLeftIcon class="size-4" />
                             </Button>
-                            <h3 class="min-w-0 break-words text-lg font-semibold leading-snug">{{ thread.at(-1).subject }}</h3>
+                            <h3 class="min-w-0 flex-1 break-words text-base font-semibold leading-snug sm:text-lg">{{ thread.at(-1).subject }}</h3>
                             <Button
                                 v-if="thread.at(-1).folder === SCHEDULED"
                                 variant="outline"
@@ -1019,7 +1033,7 @@ onBeforeUnmount(() => {
                                 <XCircleIcon class="size-4" />
                                 Cancel sending
                             </Button>
-                            <div v-else class="flex shrink-0 items-center gap-2">
+                            <div v-else class="flex w-full shrink-0 items-center gap-2 sm:w-auto">
                                 <Button
                                     v-if="thread.length > 1"
                                     variant="ghost"
