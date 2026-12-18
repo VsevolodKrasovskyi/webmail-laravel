@@ -32,6 +32,23 @@ purify.addHook('afterSanitizeAttributes', (node) => {
     }
 });
 
+// The same rules, but <style> blocks stay. Only for EmailBody.vue, which shows the result in a
+// sandboxed iframe with a CSP, so the message's CSS cannot reach the app around it.
+const FORBID_TAGS_IN_FRAME = FORBID_TAGS.filter((tag) => tag !== 'style');
+
+export function sanitizeEmailDocument(html) {
+    return purify.sanitize(html ?? '', {
+        FORBID_TAGS: FORBID_TAGS_IN_FRAME,
+        FORBID_ATTR: ['srcset', 'formaction', 'action', 'ping'],
+        ALLOWED_URI_REGEXP: ALLOWED_URI,
+        ADD_ATTR: ['align', 'valign'],
+        ALLOW_DATA_ATTR: false,
+        ALLOW_ARIA_ATTR: false,
+        // Without it a message that starts with <style> loses that block.
+        FORCE_BODY: true,
+    });
+}
+
 export function sanitizeEmail(html) {
     return purify.sanitize(html ?? '', {
         FORBID_TAGS,
