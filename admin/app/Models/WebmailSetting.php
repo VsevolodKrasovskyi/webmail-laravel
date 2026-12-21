@@ -2,11 +2,14 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 
 /** General settings of one mailbox. */
 class WebmailSetting extends Model
 {
+    use HasFactory;
+
     /** What a swipe on a message can do on a phone. */
     public const SWIPE_ACTIONS = ['delete', 'archive', 'unread', 'star', 'spam', 'none'];
 

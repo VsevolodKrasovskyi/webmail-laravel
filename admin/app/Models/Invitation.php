@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Facades\DB;
@@ -10,6 +11,8 @@ use Illuminate\Support\Str;
 
 class Invitation extends Model
 {
+    use HasFactory;
+
     public const TTL_DAYS = 7;
 
     protected $fillable = ['email', 'token_hash', 'invited_by', 'access', 'expires_at', 'accepted_at'];

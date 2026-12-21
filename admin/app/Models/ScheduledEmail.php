@@ -3,10 +3,13 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 
 class ScheduledEmail extends Model
 {
+    use HasFactory;
+
     public const PENDING = 'pending';
 
     public const SENDING = 'sending';
