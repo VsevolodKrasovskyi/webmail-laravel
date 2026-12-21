@@ -14,9 +14,10 @@ class WebmailService
     /**
      * Folders every mailbox is expected to have, in display order. Only the
      * ones that actually exist are returned by listFolders() — the rest get
-     * created lazily (Sent on send, Trash on delete) rather than up front.
+     * created lazily (Sent on send, Trash on delete) rather than up front. Archive is
+     * where mail goes to leave the inbox without being deleted, it stays part of "All mail".
      */
-    private const STANDARD_FOLDERS = ['INBOX', 'Drafts', 'Sent', 'Junk', 'Trash'];
+    private const STANDARD_FOLDERS = ['INBOX', 'Drafts', 'Sent', 'Archive', 'Junk', 'Trash'];
 
     /** Virtual folder: every message except Junk and Trash, like Gmail's "All Mail". */
     public const ALL_MAIL = '__ALL__';

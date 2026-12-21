@@ -4,12 +4,13 @@ import WebmailController from '@/actions/App/Http/Controllers/WebmailController'
 import MailboxController from '@/actions/App/Http/Controllers/MailboxController';
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount, defineAsyncComponent } from 'vue';
 import { Link } from '@inertiajs/vue3';
+import { createReusableTemplate } from '@vueuse/core';
 import { toast } from 'vue-sonner';
 import {
     PenSquareIcon, RefreshCwIcon, ReplyIcon, Trash2Icon, FolderPlusIcon, FolderIcon,
     InboxIcon, SendIcon, ShieldAlertIcon, XIcon, SearchIcon, ChevronRightIcon, MailIcon,
     EraserIcon, PaperclipIcon, ArrowLeftIcon, FileTextIcon, ClockIcon, LayersIcon, XCircleIcon, ContactIcon, ForwardIcon, StarIcon, ShieldCheckIcon, SettingsIcon,
-    MailOpenIcon, FolderInputIcon, ChevronsUpDownIcon, ChevronsDownUpIcon,
+    MailOpenIcon, FolderInputIcon, MenuIcon, ArchiveIcon, ArchiveRestoreIcon, ChevronsUpDownIcon, ChevronsDownUpIcon,
 } from '@lucide/vue';
 import AppLayout from '../Layouts/AppLayout.vue';
 // Loaded on first use: it pulls in the rich text editor, which the inbox itself does not need.
@@ -41,15 +42,18 @@ const props = defineProps({
     canSchedule: Boolean,
     // HTML added to new messages, replies and forwards
     signature: { type: String, default: null },
+    swipe: { type: Object, default: () => ({ right: 'delete', left: 'unread' }) },
 });
 
 const signature = ref(props.signature);
+const swipeSettings = ref({ ...props.swipe });
 
 const FOLDER_ICONS = {
     INBOX: InboxIcon,
     Sent: SendIcon,
     Junk: ShieldAlertIcon,
     Trash: Trash2Icon,
+    Archive: ArchiveIcon,
     Drafts: FileTextIcon,
     __SCHEDULED__: ClockIcon,
     __ALL__: LayersIcon,
@@ -144,8 +148,9 @@ function avatarColor(address) {
 const DEFAULT_FOLDERS = [{ name: 'INBOX', label: 'Inbox', standard: true }];
 const folders = ref(DEFAULT_FOLDERS);
 const sidebarCollapsed = ref(false);
-// Phones only: the folder list is folded into one bar that shows the current folder.
+// Phones only: the folder list is a drawer that slides in from the left.
 const mobileFoldersOpen = ref(false);
+const [DefineThreadActions, ReuseThreadActions] = createReusableTemplate();
 const currentFolder = ref('INBOX');
 
 async function loadFolders() {
@@ -245,6 +250,13 @@ const dragOverFolder = ref(null);
 // Queued (scheduled) messages are not IMAP messages, so they cannot be moved.
 const canDrag = (item) => item.folder !== SCHEDULED;
 
+// Moving mail by dragging is for a pointer. On a phone it only gets in the way of scrolling and swiping.
+const desktopQuery = typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)') : null;
+const dragEnabled = ref(desktopQuery?.matches ?? true);
+const onDesktopChange = (e) => (dragEnabled.value = e.matches);
+onMounted(() => desktopQuery?.addEventListener('change', onDesktopChange));
+onBeforeUnmount(() => desktopQuery?.removeEventListener('change', onDesktopChange));
+
 // Virtual folders (All mail, Scheduled) are views, and moving into the folder it is already in does nothing.
 function canDropOn(folder) {
     return dragItems.value.length > 0 && ! folder.virtual && dragItems.value.some((i) => i.folder !== folder.name);
@@ -286,7 +298,7 @@ function dragGhost(item, count = 1) {
 }
 
 function onDragStart(event, item) {
-    if (! canDrag(item)) {
+    if (! dragEnabled.value || ! canDrag(item)) {
         event.preventDefault();
         return;
     }
@@ -469,6 +481,130 @@ async function toggleStar(item) {
     if (! await bulk(next ? 'flag' : 'unflag', [asItem(item)], { quiet: true })) item.flagged = ! next;
 }
 
+// ---- Swipe on a row (touch screens): right deletes, left toggles read / unread ----
+const SWIPE_ACTION_PX = 96;
+const SWIPE_MAX_PX = 160;
+// dir keeps the side after the finger is lifted, so the colour stays while the row slides back.
+const swipe = ref({ key: null, dx: 0, dir: 'right', dragging: false });
+const swipeIdle = { key: null, dx: 0, dir: 'right', dragging: false };
+let swipeStart = null;
+let suppressClickUntil = 0;
+
+function onRowClick(t) {
+    if (Date.now() < suppressClickUntil) return;
+    openThread(t.latest);
+}
+
+const swipeArmed = (t) => Math.abs(swipeOffset(t)) >= SWIPE_ACTION_PX;
+
+const swipeOffset = (t) => (swipe.value.key === t.key ? swipe.value.dx : 0);
+
+// In Trash a swipe to the left brings the message back, whatever is set for that side.
+function swipeActionFor(direction, t) {
+    if (direction === 'left' && (t.latest.folder ?? currentFolder.value) === 'Trash') return 'restore';
+
+    return swipeSettings.value[direction];
+}
+
+function onSwipeStart(event, t) {
+    if (event.touches.length !== 1) {
+        swipeStart = null;
+        return;
+    }
+    const point = event.touches[0];
+    swipeStart = { key: t.key, x: point.clientX, y: point.clientY, locked: false };
+}
+
+function onSwipeMove(event, t) {
+    if (! swipeStart || swipeStart.key !== t.key) return;
+    const point = event.touches[0];
+    const dx = point.clientX - swipeStart.x;
+    const dy = point.clientY - swipeStart.y;
+
+    if (! swipeStart.locked) {
+        // Mostly vertical: it is a scroll, leave it alone.
+        if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) {
+            swipeStart = null;
+            return;
+        }
+        if (Math.abs(dx) < 10) return;
+        swipeStart.locked = true;
+    }
+
+    // A direction set to "Nothing" does not move the row.
+    const allowed = swipeActionFor(dx > 0 ? 'right' : 'left', t) !== 'none';
+    const next = allowed ? Math.max(-SWIPE_MAX_PX, Math.min(SWIPE_MAX_PX, dx)) : 0;
+
+    // A short tap of the phone when the swipe reaches the point where letting go does the action.
+    if ((Math.abs(next) >= SWIPE_ACTION_PX) !== (Math.abs(swipe.value.dx) >= SWIPE_ACTION_PX)) navigator.vibrate?.(10);
+
+    swipe.value = { key: t.key, dx: next, dir: dx > 0 ? 'right' : 'left', dragging: true };
+}
+
+function onSwipeEnd(t) {
+    const { dx, dir } = swipe.value;
+    const wasSwipe = swipeStart?.locked && swipe.value.key === t.key;
+    swipeStart = null;
+
+    // The row slides back, the colour behind it stays until it is home.
+    swipe.value = { key: t.key, dx: 0, dir, dragging: false };
+    setTimeout(() => {
+        if (swipe.value.key === t.key && ! swipe.value.dragging) swipe.value = { ...swipeIdle };
+    }, 250);
+
+    if (! wasSwipe) return;
+
+    // The browser sends a click after the finger lifts, that must not open the message.
+    suppressClickUntil = Date.now() + 400;
+
+    // Dragged back before the point: nothing happens, the swipe is taken back.
+    if (dx >= SWIPE_ACTION_PX) runSwipeAction(swipeActionFor('right', t), t);
+    else if (dx <= -SWIPE_ACTION_PX) runSwipeAction(swipeActionFor('left', t), t);
+}
+
+// How each action looks behind the row while it is dragged.
+function swipeLook(action, t) {
+    return {
+        delete: { icon: Trash2Icon, bg: 'bg-destructive' },
+        archive: { icon: ArchiveIcon, bg: 'bg-emerald-600' },
+        unread: { icon: t.unread ? MailOpenIcon : MailIcon, bg: 'bg-sky-600' },
+        restore: { icon: ArchiveRestoreIcon, bg: 'bg-sky-600' },
+        star: { icon: StarIcon, bg: 'bg-amber-500' },
+        spam: { icon: ShieldAlertIcon, bg: 'bg-orange-600' },
+    }[action] ?? null;
+}
+
+const swipeLookOf = (t) => (swipe.value.key === t.key ? swipeLook(swipeActionFor(swipe.value.dir, t), t) : null);
+
+// No easing while the finger is down, so the row follows it exactly.
+const swipeTransition = (t) => (swipe.value.key === t.key && swipe.value.dragging ? 'none' : '200ms ease-out');
+
+function runSwipeAction(action, t) {
+    const items = t.items.map(asItem);
+    const folder = t.latest.folder ?? currentFolder.value;
+
+    if (action === 'delete') swipeDelete(t);
+    else if (action === 'restore') restore(items);
+    else if (action === 'archive') { if (folder !== 'Archive') bulk('move', items, { to: 'Archive' }); }
+    else if (action === 'unread') bulk(t.unread ? 'read' : 'unread', items);
+    else if (action === 'star') toggleStar(t.latest);
+    else if (action === 'spam') bulk(folder === 'Junk' ? 'notspam' : 'spam', items);
+}
+
+function swipeDelete(t) {
+    const folder = t.latest.folder ?? currentFolder.value;
+    // Where a delete is final (Trash, Junk) or cancels a queued message, ask first.
+    if (['Trash', 'Junk', SCHEDULED].includes(folder)) {
+        deleteTarget.value = { uid: t.latest.uid, subject: t.latest.subject, folder };
+        return;
+    }
+    bulk('delete', t.items.map(asItem));
+}
+
+// Trash does not remember where a message came from, so it goes back to the Inbox.
+const restore = (items) => bulk('move', items, { to: 'INBOX' });
+const threadInTrash = computed(() => thread.value?.at(-1)?.folder === 'Trash');
+
 const threadIsJunk = computed(() => thread.value?.at(-1)?.folder === 'Junk');
 const canReportSpam = computed(() => thread.value && ! [...OUTGOING, '__SCHEDULED__'].includes(thread.value.at(-1).folder));
 
@@ -650,7 +786,10 @@ async function markUnread(uid, folder) {
                 item.seen = false;
             }
         }
-        thread.value = null;
+        const f = folder ?? currentFolder.value;
+        if (thread.value?.some((m) => m.uid === uid && m.folder === f)) {
+            thread.value = null;
+        }
         refreshFolders();
     } catch (e) {
         toast.error(e.message);
@@ -751,6 +890,24 @@ onBeforeUnmount(() => {
 <template>
     <AppLayout>
         <Head title="Webmail" />
+        <DefineThreadActions>
+                                <Button variant="outline" size="sm" class="gap-2 rounded-full max-sm:h-8 max-sm:px-3 max-sm:text-xs" :disabled="openingCompose" @click="reply">
+                                    <ReplyIcon class="size-4" />
+                                    Reply
+                                </Button>
+                                <Button variant="outline" size="sm" class="gap-2 rounded-full max-sm:h-8 max-sm:px-3 max-sm:text-xs" :disabled="openingCompose" @click="forward">
+                                    <ForwardIcon class="size-4" />
+                                    Forward
+                                </Button>
+                                <Button v-if="threadInTrash" variant="outline" size="sm" class="gap-2 rounded-full max-sm:h-8 max-sm:px-3 max-sm:text-xs" @click="restore(thread.map(asItem))">
+                                    <ArchiveRestoreIcon class="size-4" />
+                                    Restore
+                                </Button>
+                                <Button v-if="canReportSpam" variant="outline" size="sm" class="gap-1.5 rounded-full max-sm:h-7 max-sm:px-2.5 max-sm:text-xs" @click="reportSpam">
+                                    <component :is="threadIsJunk ? ShieldCheckIcon : ShieldAlertIcon" class="size-4" />
+                                    {{ threadIsJunk ? 'Not spam' : 'Spam' }}
+                                </Button>
+        </DefineThreadActions>
 <div>
             <div class="mb-3 flex flex-wrap items-center justify-between gap-2 sm:mb-4">
                 <div class="flex min-w-0 items-center gap-2">
@@ -766,7 +923,7 @@ onBeforeUnmount(() => {
                         <RefreshCwIcon class="size-4" />
                         <span class="hidden sm:inline">Refresh</span>
                     </Button>
-                    <Button size="sm" class="gap-2 rounded-full px-4" @click="openCompose()">
+                    <Button size="sm" class="hidden gap-2 rounded-full px-4 md:inline-flex" @click="openCompose()">
                         <PenSquareIcon class="size-4" />
                         Compose
                     </Button>
@@ -781,21 +938,28 @@ onBeforeUnmount(() => {
                 </div>
             </div>
 
-            <div class="flex h-[calc(100dvh-15rem)] min-h-[24rem] flex-col overflow-hidden rounded-2xl border bg-card lg:h-[75vh] lg:min-h-[32rem] lg:flex-row">
+            <Button
+                v-if="! thread && ! loadingThread"
+                size="lg"
+                class="fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] right-4 z-30 gap-2 rounded-full px-5 shadow-lg md:hidden"
+                @click="openCompose()"
+            >
+                <PenSquareIcon class="size-4" />
+                Compose
+            </Button>
+
+            <div class="flex h-[calc(100dvh-15rem)] min-h-[24rem] flex-col overflow-hidden lg:h-[75vh] lg:min-h-[32rem] lg:flex-row lg:rounded-2xl lg:border lg:bg-card">
+                <div v-if="mobileFoldersOpen" class="fixed inset-0 z-[45] bg-black/50 lg:hidden" @click="mobileFoldersOpen = false" />
                 <nav
-                    class="shrink-0 flex-col gap-1 border-b p-2 transition-[width] lg:flex lg:gap-0 lg:space-y-0.5 lg:overflow-y-auto lg:overflow-x-hidden lg:border-b-0 lg:border-r lg:p-3"
-                    :class="[sidebarCollapsed ? 'lg:w-16 lg:p-2' : 'lg:w-56', thread || loadingThread ? 'hidden' : 'flex', mobileFoldersOpen ? 'max-h-[50%] overflow-y-auto' : '']"
+                    class="fixed inset-y-0 left-0 z-50 flex w-72 max-w-[85vw] shrink-0 flex-col gap-1 overflow-y-auto border-r bg-card p-3 shadow-xl transition-transform duration-200 lg:static lg:z-auto lg:w-56 lg:translate-x-0 lg:gap-0 lg:space-y-0.5 lg:overflow-x-hidden lg:shadow-none"
+                    :class="[sidebarCollapsed ? 'lg:w-16 lg:p-2' : '', mobileFoldersOpen ? 'translate-x-0' : '-translate-x-full']"
                 >
-                    <button
-                        type="button"
-                        class="flex items-center gap-2.5 rounded-full px-3 py-2 text-left text-sm font-medium text-primary lg:hidden"
-                        :aria-expanded="mobileFoldersOpen"
-                        @click="mobileFoldersOpen = ! mobileFoldersOpen"
-                    >
-                        <component :is="folderIcon(currentFolder)" class="size-4 shrink-0" />
-                        <span class="min-w-0 flex-1 truncate">{{ folders.find((f) => f.name === currentFolder)?.label ?? 'Folders' }}</span>
-                        <ChevronRightIcon class="size-4 shrink-0 transition-transform" :class="mobileFoldersOpen ? '-rotate-90' : 'rotate-90'" />
-                    </button>
+                    <div class="mb-1 flex items-center justify-between px-3 py-1 lg:hidden">
+                        <span class="text-sm font-semibold">Folders</span>
+                        <button type="button" class="rounded-full p-1.5 text-muted-foreground transition hover:bg-accent" aria-label="Close folders" @click="mobileFoldersOpen = false">
+                            <XIcon class="size-4" />
+                        </button>
+                    </div>
                     <button
                         @click="sidebarCollapsed = ! sidebarCollapsed"
                         class="mb-1 hidden items-center justify-center rounded-full p-2 text-muted-foreground transition hover:bg-accent lg:flex"
@@ -809,7 +973,7 @@ onBeforeUnmount(() => {
                         :key="folder.name"
                         class="group/folder shrink-0 items-center rounded-full outline-offset-0 transition duration-150 lg:flex"
                         :class="[
-                            mobileFoldersOpen ? 'flex' : 'hidden',
+                            'flex',
                             currentFolder === folder.name ? 'bg-primary/10' : 'hover:bg-accent',
                             folderState(folder) === 'target' ? 'bg-primary/5 outline-dashed outline-1 outline-primary/40' : '',
                             folderState(folder) === 'over' ? 'scale-[1.03] bg-primary/15 shadow-sm outline outline-2 outline-primary' : '',
@@ -850,7 +1014,7 @@ onBeforeUnmount(() => {
                         @click="creatingFolder = true"
                         title="New folder"
                         class="shrink-0 items-center gap-2.5 whitespace-nowrap rounded-full px-3 py-2 text-left text-sm text-muted-foreground transition hover:bg-accent lg:mt-1 lg:flex lg:w-full"
-                        :class="[mobileFoldersOpen ? 'flex' : 'hidden', sidebarCollapsed ? 'lg:justify-center lg:px-0' : '']"
+                        :class="['flex', sidebarCollapsed ? 'lg:justify-center lg:px-0' : '']"
                     >
                         <FolderPlusIcon class="size-4 shrink-0" />
                         <span :class="{ 'lg:hidden': sidebarCollapsed }">New folder</span>
@@ -884,6 +1048,9 @@ onBeforeUnmount(() => {
                         <Button variant="ghost" size="icon-sm" title="Clear selection" @click="selected = new Set()"><XIcon class="size-4" /></Button>
                     </div>
                     <div v-else class="flex items-center gap-2 border-b p-3">
+                        <Button variant="ghost" size="icon-sm" class="shrink-0 lg:hidden" aria-label="Folders" @click="mobileFoldersOpen = true">
+                            <MenuIcon class="size-4" />
+                        </Button>
                         <div class="relative flex-1">
                             <SearchIcon class="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
                             <Input v-model="search" placeholder="Search mail" class="h-9 rounded-full bg-muted/50 pl-9 text-sm border-transparent" />
@@ -918,12 +1085,26 @@ onBeforeUnmount(() => {
                             move-class="transition duration-200"
                         >
                         <div v-for="t in threads" :key="t.key">
+                        <div class="relative overflow-hidden">
                         <div
-                            :draggable="canDrag(t.latest)"
+                            v-if="swipeLookOf(t)"
+                            class="absolute inset-y-0 flex items-center overflow-hidden px-6 text-white transition-opacity lg:hidden"
+                            :class="[swipeLookOf(t).bg, swipe.dir === 'right' ? 'left-0 justify-start' : 'right-0 justify-end', swipeArmed(t) ? 'opacity-100' : 'opacity-50']"
+                            :style="{ width: `${Math.abs(swipeOffset(t))}px`, transition: `width ${swipeTransition(t)}, opacity 150ms` }"
+                        >
+                            <component :is="swipeLookOf(t).icon" class="size-5 transition-transform" :class="swipeArmed(t) ? 'scale-125' : ''" />
+                        </div>
+                        <div
+                            :draggable="dragEnabled && canDrag(t.latest)"
                             @dragstart="onDragStart($event, t.latest)"
                             @dragend="onDragEnd"
-                            @click="openThread(t.latest)"
-                            class="group flex items-start gap-3 bg-card px-4 py-3 text-left transition hover:bg-accent"
+                            @click="onRowClick(t)"
+                            @touchstart.passive="onSwipeStart($event, t)"
+                            @touchmove.passive="onSwipeMove($event, t)"
+                            @touchend="onSwipeEnd(t)"
+                            @touchcancel="onSwipeEnd(t)"
+                            :style="{ transform: swipeOffset(t) ? `translateX(${swipeOffset(t)}px)` : undefined, transition: `transform ${swipeTransition(t)}`, touchAction: 'pan-y' }"
+                            class="group relative flex items-start gap-3 bg-background px-4 py-3 max-lg:select-none lg:bg-card text-left lg:hover:bg-accent"
                             :class="[
                                 canDrag(t.latest) ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer',
                                 isDragging(t.latest) ? 'opacity-40' : '',
@@ -950,6 +1131,7 @@ onBeforeUnmount(() => {
                                         <span v-if="counterpart(t.latest)" class="font-normal text-muted-foreground">&lt;{{ extractEmail(counterpart(t.latest)) }}&gt;</span>
                                     </p>
                                     <span class="shrink-0 text-xs text-muted-foreground">{{ itemDate(t.latest) }}<template v-if="agoLabel(t.latest)"> · {{ agoLabel(t.latest) }}</template></span>
+                                    <StarIcon v-if="t.latest.flagged" class="size-3.5 shrink-0 fill-amber-400 text-amber-400 lg:group-hover:hidden" />
                                 </div>
                                 <p class="flex items-center gap-1.5 truncate text-sm" :class="t.unread ? 'font-medium text-foreground' : 'text-muted-foreground'">
                                     <span v-if="t.unread" class="size-1.5 shrink-0 rounded-full bg-primary" />
@@ -971,28 +1153,53 @@ onBeforeUnmount(() => {
                                     </Badge>
                                 </p>
                                 <p v-if="! OUTGOING.includes(t.latest.folder)" class="truncate text-xs text-muted-foreground">To: {{ recipientLabel(t.latest.to) }}</p>
+                                <div class="-mr-2 mt-0.5 flex items-center justify-end lg:absolute lg:right-2 lg:top-1.5 lg:m-0 lg:hidden lg:rounded-md lg:border lg:bg-popover lg:shadow-md lg:group-hover:flex">
+                                <Button
+                                    v-if="t.latest.folder === 'Trash'"
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    draggable="false"
+                                    class="shrink-0 hover:bg-accent"
+                                    title="Restore to Inbox"
+                                    @click.stop="restore(t.items.map(asItem))"
+                                >
+                                    <ArchiveRestoreIcon class="size-4 text-sky-500" />
+                                </Button>
+                                <Button
+                                    v-if="t.latest.seen && ! OUTGOING.includes(t.latest.folder)"
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    draggable="false"
+                                    class="shrink-0 hover:bg-accent"
+                                    title="Mark as unread"
+                                    @click.stop="markUnread(t.latest.uid, t.latest.folder)"
+                                >
+                                    <MailIcon class="size-4 text-muted-foreground" />
+                                </Button>
+                                <Button
+                                    v-if="canDrag(t.latest)"
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    draggable="false"
+                                    class="shrink-0 hover:bg-accent"
+                                    :title="t.latest.flagged ? 'Remove star' : 'Star'"
+                                    @click.stop="toggleStar(t.latest)"
+                                >
+                                    <StarIcon class="size-4" :class="t.latest.flagged ? 'fill-amber-400 text-amber-400' : 'text-muted-foreground'" />
+                                </Button>
+                                <Button
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    draggable="false"
+                                    class="shrink-0 hover:bg-accent"
+                                    title="Delete"
+                                    @click.stop="deleteTarget = { uid: t.latest.uid, subject: t.latest.subject, folder: t.latest.folder ?? currentFolder }"
+                                >
+                                    <Trash2Icon class="size-4 text-destructive" />
+                                </Button>
+                                                        </div>
                             </div>
-                            <Button
-                                v-if="canDrag(t.latest)"
-                                variant="ghost"
-                                size="icon-sm"
-                                draggable="false"
-                                class="shrink-0"
-                                :class="t.latest.flagged ? '' : 'lg:opacity-0 lg:group-hover:opacity-100'"
-                                :title="t.latest.flagged ? 'Remove star' : 'Star'"
-                                @click.stop="toggleStar(t.latest)"
-                            >
-                                <StarIcon class="size-4" :class="t.latest.flagged ? 'fill-amber-400 text-amber-400' : 'text-muted-foreground'" />
-                            </Button>
-                            <Button
-                                variant="ghost"
-                                size="icon-sm"
-                                draggable="false"
-                                class="shrink-0 lg:opacity-0 lg:group-hover:opacity-100"
-                                @click.stop="deleteTarget = { uid: t.latest.uid, subject: t.latest.subject, folder: t.latest.folder ?? currentFolder }"
-                            >
-                                <Trash2Icon class="size-4 text-destructive" />
-                            </Button>
+                        </div>
                         </div>
                         <div v-if="t.count > 1 && expanded.has(t.key)" class="border-t bg-muted/20">
                             <div
@@ -1034,7 +1241,7 @@ onBeforeUnmount(() => {
                                 <XCircleIcon class="size-4" />
                                 Cancel sending
                             </Button>
-                            <div v-else class="flex w-full shrink-0 items-center gap-2 sm:w-auto">
+                            <div v-else class="flex shrink-0 items-center gap-2">
                                 <Button
                                     v-if="thread.length > 1"
                                     variant="ghost"
@@ -1045,23 +1252,14 @@ onBeforeUnmount(() => {
                                 >
                                     <component :is="allOpen ? ChevronsDownUpIcon : ChevronsUpDownIcon" class="size-4" />
                                 </Button>
-                                <Button variant="outline" size="sm" class="gap-2 rounded-full" :disabled="openingCompose" @click="reply">
-                                    <ReplyIcon class="size-4" />
-                                    Reply
-                                </Button>
-                                <Button variant="outline" size="sm" class="gap-2 rounded-full" :disabled="openingCompose" @click="forward">
-                                    <ForwardIcon class="size-4" />
-                                    Forward
-                                </Button>
-                                <Button v-if="canReportSpam" variant="outline" size="sm" class="gap-2 rounded-full" @click="reportSpam">
-                                    <component :is="threadIsJunk ? ShieldCheckIcon : ShieldAlertIcon" class="size-4" />
-                                    {{ threadIsJunk ? 'Not spam' : 'Spam' }}
-                                </Button>
+                                <div class="hidden items-center gap-2 sm:flex">
+                                    <ReuseThreadActions />
+                                </div>
                             </div>
                         </div>
 
-                        <div class="min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden p-2 sm:p-4">
-                            <div v-for="m in thread" :id="`message-${messageKey(m)}`" :key="messageKey(m)" class="overflow-hidden rounded-xl border">
+                        <div class="min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden pb-20 sm:p-4">
+                            <div v-for="m in thread" :id="`message-${messageKey(m)}`" :key="messageKey(m)" class="overflow-hidden border-y sm:rounded-xl sm:border">
                                 <div
                                     class="flex items-start justify-between gap-2 px-3 py-2.5"
                                     :class="openKeys.has(messageKey(m)) ? 'bg-muted/30' : 'cursor-pointer hover:bg-accent/40'"
@@ -1086,11 +1284,21 @@ onBeforeUnmount(() => {
                                     </div>
                                     <div class="flex shrink-0 items-center gap-1">
                                         <PaperclipIcon v-if="! openKeys.has(messageKey(m)) && m.attachments?.length" class="size-3.5 text-muted-foreground" />
-                                        <Button v-if="canDrag(m)" variant="ghost" size="icon-sm" :title="m.flagged ? 'Remove star' : 'Star'" @click.stop="toggleStar(m)">
+                                        <Button v-if="canDrag(m)" variant="ghost" size="icon-sm" class="hover:bg-background" :title="m.flagged ? 'Remove star' : 'Star'" @click.stop="toggleStar(m)">
                                             <StarIcon class="size-4" :class="m.flagged ? 'fill-amber-400 text-amber-400' : 'text-muted-foreground'" />
                                         </Button>
-                                        <Button v-if="openKeys.has(messageKey(m)) && ! OUTGOING.includes(m.folder)" variant="ghost" size="icon-sm" title="Mark as unread" @click.stop="markUnread(m.uid, m.folder)">
+                                        <Button v-if="openKeys.has(messageKey(m)) && ! OUTGOING.includes(m.folder)" variant="ghost" size="icon-sm" class="hover:bg-background" title="Mark as unread" @click.stop="markUnread(m.uid, m.folder)">
                                             <MailIcon class="size-4" />
+                                        </Button>
+                                        <Button
+                                            v-if="m.folder !== SCHEDULED"
+                                            variant="ghost"
+                                            size="icon-sm"
+                                            class="hover:bg-background"
+                                            title="Delete"
+                                            @click.stop="deleteTarget = { uid: m.uid, subject: m.subject, folder: m.folder ?? currentFolder }"
+                                        >
+                                            <Trash2Icon class="size-4 text-destructive" />
                                         </Button>
                                     </div>
                                 </div>
@@ -1111,6 +1319,10 @@ onBeforeUnmount(() => {
                                     </div>
                                 </template>
                             </div>
+                        </div>
+
+                        <div v-if="thread.at(-1).folder !== SCHEDULED" class="fixed inset-x-0 bottom-[calc(3.6rem+env(safe-area-inset-bottom))] z-30 flex items-center justify-center gap-2 border-t bg-background px-2 pb-4 pt-2 sm:hidden">
+                            <ReuseThreadActions />
                         </div>
                     </template>
                     <div v-else class="flex h-full flex-col items-center justify-center gap-2 p-16 text-center text-sm text-muted-foreground">
@@ -1199,7 +1411,7 @@ onBeforeUnmount(() => {
         </Transition>
 
         <ContactsDialog v-if="showContacts" v-model:open="showContacts" />
-        <SettingsDialog v-if="showSettings" v-model:open="showSettings" :folders="folders" @signature="(html) => (signature = html)" />
+        <SettingsDialog v-if="showSettings" v-model:open="showSettings" :folders="folders" @signature="(html) => (signature = html)" @swipe="(value) => (swipeSettings = value)" />
 
         <ComposeDialog
             v-if="compose"

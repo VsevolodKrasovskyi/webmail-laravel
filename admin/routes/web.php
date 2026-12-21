@@ -98,6 +98,7 @@ Route::middleware(['auth', 'verified', 'two-factor'])->group(function () {
         Route::get('/contacts', [WebmailController::class, 'contacts'])->name('webmail.contacts');
         Route::get('/settings', [WebmailSettingsController::class, 'show']);
         Route::put('/settings/signature', [WebmailSettingsController::class, 'updateSignature']);
+        Route::put('/settings/swipe', [WebmailSettingsController::class, 'updateSwipe']);
         Route::post('/rules', [WebmailSettingsController::class, 'storeRule']);
         Route::put('/rules/{rule}', [WebmailSettingsController::class, 'updateRule']);
         Route::delete('/rules/{rule}', [WebmailSettingsController::class, 'destroyRule']);

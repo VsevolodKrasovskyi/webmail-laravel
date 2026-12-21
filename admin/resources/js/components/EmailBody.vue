@@ -17,6 +17,7 @@ img { max-width: 100%; height: auto; }
 a { color: #1a56db; }
 blockquote { margin: 8px 0 8px 4px; padding-left: 12px; border-left: 3px solid #d4d4d4; color: #525252; }
 pre { white-space: pre-wrap; }
+@media (max-width: 480px) { #w { padding: 8px; } }
 `;
 
 const srcdoc = computed(

@@ -20,7 +20,7 @@ const props = defineProps({
     folders: { type: Array, default: () => [] },
 });
 
-const emit = defineEmits(['signature']);
+const emit = defineEmits(['signature', 'swipe']);
 
 const loading = ref(true);
 const filtersAvailable = ref(true);
@@ -40,6 +40,31 @@ async function saveSignature() {
         toast.error(e.message);
     } finally {
         savingSignature.value = false;
+    }
+}
+
+// ---- Swipe on a phone ----
+const SWIPE_OPTIONS = {
+    delete: 'Delete (to Trash)',
+    archive: 'Archive',
+    unread: 'Mark as read or unread',
+    star: 'Star or remove the star',
+    spam: 'Mark as spam',
+    none: 'Nothing',
+};
+const swipe = ref({ right: 'delete', left: 'unread' });
+const savingSwipe = ref(false);
+
+async function saveSwipe() {
+    savingSwipe.value = true;
+    try {
+        const data = await fetchJson('/webmail/settings/swipe', { method: 'PUT', body: swipe.value });
+        emit('swipe', data.swipe);
+        toast.success('Swipe actions saved');
+    } catch (e) {
+        toast.error(e.message);
+    } finally {
+        savingSwipe.value = false;
     }
 }
 
@@ -143,6 +168,7 @@ onMounted(async () => {
     try {
         const data = await fetchJson('/webmail/settings');
         signature.value = data.signature ?? '';
+        swipe.value = data.swipe ?? swipe.value;
         rules.value = data.rules ?? [];
         filtersAvailable.value = data.filtersAvailable;
     } catch (e) {
@@ -180,6 +206,36 @@ onMounted(async () => {
                     <RichTextEditor v-model="signature" compact />
                     <div class="flex justify-end">
                         <Button :disabled="savingSignature" @click="saveSignature">{{ savingSignature ? 'Saving...' : 'Save signature' }}</Button>
+                    </div>
+
+                    <div class="space-y-3 border-t pt-4">
+                        <div>
+                            <Label>Swipe on a phone</Label>
+                            <p class="text-sm text-muted-foreground">What happens when you swipe a message in the list.</p>
+                        </div>
+                        <div class="grid gap-3 sm:grid-cols-2">
+                            <div class="space-y-1.5">
+                                <Label class="text-xs text-muted-foreground">Swipe right</Label>
+                                <Select v-model="swipe.right">
+                                    <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem v-for="(label, value) in SWIPE_OPTIONS" :key="value" :value="value">{{ label }}</SelectItem>
+                                    </SelectContent>
+                                </Select>
+                            </div>
+                            <div class="space-y-1.5">
+                                <Label class="text-xs text-muted-foreground">Swipe left</Label>
+                                <Select v-model="swipe.left">
+                                    <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem v-for="(label, value) in SWIPE_OPTIONS" :key="value" :value="value">{{ label }}</SelectItem>
+                                    </SelectContent>
+                                </Select>
+                            </div>
+                        </div>
+                        <div class="flex justify-end">
+                            <Button :disabled="savingSwipe" @click="saveSwipe">{{ savingSwipe ? 'Saving...' : 'Save swipe actions' }}</Button>
+                        </div>
                     </div>
                 </TabsContent>
 

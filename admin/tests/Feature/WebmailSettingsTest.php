@@ -58,6 +58,22 @@ class WebmailSettingsTest extends TestCase
         $this->putJson('/webmail/settings/signature', ['signature' => '<p> </p>'])->assertOk()->assertJsonPath('signature', null);
     }
 
+    public function test_swipe_actions_have_defaults_can_be_changed_and_reject_unknown_values(): void
+    {
+        // Arrange and act: a mailbox that never touched the setting.
+        $this->get('/webmail')->assertInertia(fn ($p) => $p->where('swipe', ['right' => 'delete', 'left' => 'unread']));
+
+        // Act: save new actions.
+        $this->putJson('/webmail/settings/swipe', ['right' => 'archive', 'left' => 'none'])->assertOk();
+
+        // Assert: the page and the settings dialog both return what was saved.
+        $this->get('/webmail')->assertInertia(fn ($p) => $p->where('swipe', ['right' => 'archive', 'left' => 'none']));
+        $this->getJson('/webmail/settings')->assertJsonPath('swipe.right', 'archive');
+
+        // Assert: a value outside the list is refused.
+        $this->putJson('/webmail/settings/swipe', ['right' => 'explode', 'left' => 'none'])->assertStatus(422);
+    }
+
     public function test_a_rule_is_saved_and_the_whole_script_is_sent_to_the_mail_server(): void
     {
         $this->folders();

@@ -34,6 +34,7 @@ class WebmailSettingsController extends Controller
 
         return response()->json([
             'signature' => WebmailSetting::where('mailbox_email', $email)->value('signature'),
+            'swipe' => WebmailSetting::swipeFor($email),
             'rules' => MailRule::where('mailbox_email', $email)->orderBy('position')->orderBy('id')
                 ->get(['id', 'name', 'enabled', 'match', 'conditions', 'actions']),
             'filtersAvailable' => $this->sieve->available(),
@@ -55,6 +56,27 @@ class WebmailSettingsController extends Controller
 
         // The cleaned HTML, which is what compose will insert.
         return response()->json(['signature' => $signature]);
+    }
+
+    public function updateSwipe(Request $request): JsonResponse
+    {
+        $credentials = $this->credentials($request);
+
+        if (! $credentials) {
+            return response()->json(['error' => 'not_connected'], 401);
+        }
+
+        $data = $request->validate([
+            'right' => ['required', Rule::in(WebmailSetting::SWIPE_ACTIONS)],
+            'left' => ['required', Rule::in(WebmailSetting::SWIPE_ACTIONS)],
+        ]);
+
+        WebmailSetting::updateOrCreate(
+            ['mailbox_email' => $credentials['email']],
+            ['swipe_right' => $data['right'], 'swipe_left' => $data['left']],
+        );
+
+        return response()->json(['swipe' => $data]);
     }
 
     public function storeRule(Request $request): JsonResponse

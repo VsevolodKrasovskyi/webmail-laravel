@@ -457,20 +457,20 @@ function close() {
             </div>
 
             <div class="flex items-center justify-between gap-2 border-t bg-muted/20 px-3 py-3 sm:px-4">
+                <div class="flex items-center gap-1">
+                    <Button v-if="canSchedule" variant="ghost" size="sm" :disabled="sending || loadingForward" class="gap-2 max-sm:size-11" title="Send later" @click="validate({ needContent: true }) && openScheduler()">
+                        <CalendarClockIcon class="size-4 max-sm:size-6" />
+                        <span class="hidden sm:inline">Send later</span>
+                    </Button>
+                    <Button variant="ghost" size="sm" :disabled="savingDraft || sending" class="gap-2 max-sm:size-11" title="Save draft" @click="saveDraft()">
+                        <SaveIcon class="size-4 max-sm:size-6" />
+                        <span class="hidden sm:inline">Save draft</span>
+                    </Button>
+                </div>
                 <Button :disabled="sending || loadingForward" class="gap-2 rounded-full px-5" :title="loadingForward ? 'Attaching files from the original message...' : undefined" @click="send">
                     <SendIcon class="size-4" />
                     {{ sending ? 'Sending...' : 'Send' }}
                 </Button>
-                <div class="flex items-center gap-1">
-                    <Button v-if="canSchedule" variant="ghost" size="sm" :disabled="sending || loadingForward" class="gap-2" title="Send later" @click="validate({ needContent: true }) && openScheduler()">
-                        <CalendarClockIcon class="size-4" />
-                        <span class="hidden sm:inline">Send later</span>
-                    </Button>
-                    <Button variant="ghost" size="sm" :disabled="savingDraft || sending" class="gap-2" title="Save draft" @click="saveDraft()">
-                        <SaveIcon class="size-4" />
-                        <span class="hidden sm:inline">Save draft</span>
-                    </Button>
-                </div>
             </div>
         </DialogContent>
     </Dialog>

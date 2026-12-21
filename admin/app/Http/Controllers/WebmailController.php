@@ -39,6 +39,8 @@ class WebmailController extends Controller
             'canSchedule' => filled(config('mail_server.dovecot_master_password')),
             // Inserted into new messages by the compose dialog.
             'signature' => WebmailSetting::where('mailbox_email', $credentials['email'])->value('signature'),
+            // What a swipe on a message does on a phone.
+            'swipe' => WebmailSetting::swipeFor($credentials['email']),
         ]);
     }
 
