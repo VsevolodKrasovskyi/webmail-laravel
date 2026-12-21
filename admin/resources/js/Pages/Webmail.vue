@@ -985,7 +985,7 @@ onBeforeUnmount(() => {
                     >
                         <button
                             @click="selectFolder(folder.name)"
-                            :title="folder.name === '__ALL__' ? 'All mail: inbox, sent, drafts, your folders and scheduled messages (not Junk or Trash)' : folder.label"
+                            :title="folder.name === '__ALL__' ? 'All mail: inbox, sent, drafts, your folders and scheduled messages (not Junk, Trash or Archive)' : folder.label"
                             class="relative flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2 text-left text-sm"
                             :class="[
                                 currentFolder === folder.name ? 'font-medium text-primary' : 'text-foreground/80',

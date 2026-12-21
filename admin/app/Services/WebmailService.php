@@ -19,7 +19,7 @@ class WebmailService
      */
     private const STANDARD_FOLDERS = ['INBOX', 'Drafts', 'Sent', 'Archive', 'Junk', 'Trash'];
 
-    /** Virtual folder: every message except Junk and Trash, like Gmail's "All Mail". */
+    /** Virtual folder: every message except Junk, Trash and Archive (archived mail is out of the way on purpose). */
     public const ALL_MAIL = '__ALL__';
 
     /** Virtual folder: messages with the Flagged (star) flag from every folder except Junk and Trash. */
@@ -28,8 +28,11 @@ class WebmailService
     /** Virtual folder backed by the scheduled_emails table, not IMAP. */
     public const SCHEDULED = '__SCHEDULED__';
 
-    /** Left out of "All mail". */
-    private const EXCLUDED_FROM_ALL = ['Junk', 'Trash'];
+    /** Left out of "All mail", its unread counter and the dashboard total. */
+    private const EXCLUDED_FROM_ALL = ['Junk', 'Trash', 'Archive'];
+
+    /** Left out of "Starred": a starred message stays there after it is archived. */
+    private const EXCLUDED_FROM_STARRED = ['Junk', 'Trash'];
 
     /** The user's own messages, not counted as unread in the folder list. */
     private const OWN_FOLDERS = ['Sent', 'Drafts'];
@@ -56,7 +59,7 @@ class WebmailService
         $paths = in_array($folderPath, [self::ALL_MAIL, self::STARRED], true)
             ? array_values(array_filter(
                 $client->getFolders()->map(fn ($f) => $f->path)->values()->all(),
-                fn ($path) => ! in_array($path, self::EXCLUDED_FROM_ALL, true),
+                fn ($path) => ! in_array($path, $folderPath === self::STARRED ? self::EXCLUDED_FROM_STARRED : self::EXCLUDED_FROM_ALL, true),
             ))
             : [$folderPath];
 
@@ -477,7 +480,7 @@ class WebmailService
 
         $folders = $insertAfter($folders, 'Drafts', ['name' => self::SCHEDULED, 'label' => 'Scheduled', 'standard' => true, 'virtual' => true]);
 
-        // All mail covers every folder except Junk and Trash.
+        // All mail covers every folder except Junk, Trash and Archive.
         $allUnread = array_sum(array_diff_key($unread, array_flip(self::EXCLUDED_FROM_ALL)));
 
         return [
@@ -743,7 +746,7 @@ class WebmailService
      * (no messages are fetched or marked as read).
      *
      * `inbox` and `unread` come from INBOX, `total` is every folder except
-     * Junk and Trash, like the "All mail" view.
+     * Junk, Trash and Archive, like the "All mail" view.
      *
      * @return array{inbox:int, unread:int, total:int}
      */
