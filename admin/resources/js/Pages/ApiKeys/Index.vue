@@ -68,14 +68,41 @@ function confirmDelete() {
                 <h2 class="text-xl font-semibold">API keys</h2>
                 <p class="text-sm text-muted-foreground">Cloudflare accounts for "Sync DNS". Add one key per account, the panel finds the right one for each domain.</p>
             </div>
-            <Button @click="createOpen = true">
+            <Button class="w-full sm:w-auto" @click="createOpen = true">
                 <PlusIcon class="size-4" />
                 Add Cloudflare key
             </Button>
         </div>
 
         <div class="rounded-xl border bg-card">
-            <Table>
+            <!-- Phones: one card per key -->
+            <ul class="divide-y sm:hidden">
+                <li v-for="key in keys" :key="key.id" class="space-y-3 p-4">
+                    <div class="min-w-0 space-y-1.5">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <p class="break-all text-sm font-medium">{{ key.name }}</p>
+                            <Badge variant="secondary">Cloudflare</Badge>
+                        </div>
+                        <p class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                            <span class="font-mono">••••{{ key.token_hint }}</span>
+                            <span>{{ key.domains_count }} domains</span>
+                            <span>Last used: {{ when(key.last_used_at) }}</span>
+                        </p>
+                    </div>
+                    <div class="flex items-center justify-end gap-1">
+                        <Button variant="outline" size="sm" class="mr-auto gap-1.5" :disabled="testing === key.id" @click="test(key)">
+                            <PlugZapIcon class="size-4" />
+                            Check token
+                        </Button>
+                        <Button variant="ghost" size="icon-sm" aria-label="Delete" @click="deleteTarget = key">
+                            <Trash2Icon class="size-4 text-destructive" />
+                        </Button>
+                    </div>
+                </li>
+                <li v-if="keys.length === 0" class="p-6 text-center text-sm text-muted-foreground">No keys yet. Without one "Sync DNS" is off and DNS is set by hand.</li>
+            </ul>
+
+            <Table class="hidden sm:table">
                 <TableHeader>
                     <TableRow>
                         <TableHead>Name</TableHead>

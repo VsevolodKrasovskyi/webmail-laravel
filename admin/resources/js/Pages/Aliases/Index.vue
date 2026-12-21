@@ -141,7 +141,27 @@ function confirmDelete() {
         </div>
 
         <div class="rounded-xl border bg-card">
-            <Table>
+            <!-- Phones: one card per alias -->
+            <ul class="divide-y md:hidden">
+                <li v-for="alias in aliases.data" :key="alias.id" class="space-y-3 p-4">
+                    <div class="min-w-0 text-sm">
+                        <p class="break-all font-medium">{{ alias.source }}</p>
+                        <p class="mt-1 break-all text-xs text-muted-foreground">→ {{ alias.destination }}</p>
+                    </div>
+                    <div class="flex items-center justify-between gap-2">
+                        <label class="flex items-center gap-2 text-sm text-muted-foreground">
+                            <Switch :model-value="alias.is_active" @update:model-value="toggleActive(alias)" />
+                            {{ alias.is_active ? 'Active' : 'Disabled' }}
+                        </label>
+                        <Button variant="ghost" size="icon-sm" aria-label="Delete" @click="deleteTarget = alias">
+                            <Trash2Icon class="size-4 text-destructive" />
+                        </Button>
+                    </div>
+                </li>
+                <li v-if="aliases.data.length === 0" class="p-6 text-center text-sm text-muted-foreground">No aliases found.</li>
+            </ul>
+
+            <Table class="hidden md:table">
                 <TableHeader>
                     <TableRow>
                         <SortableHeader field="source" :sort="query.sort" :direction="query.direction" @sort="sort">Source</SortableHeader>

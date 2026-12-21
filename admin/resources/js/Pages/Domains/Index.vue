@@ -181,7 +181,29 @@ function syncDns(domain) {
         </div>
 
         <div class="rounded-xl border bg-card">
-            <Table>
+            <!-- Phones: one card per domain -->
+            <ul class="divide-y sm:hidden">
+                <li v-for="domain in domains.data" :key="domain.id" class="space-y-3 p-4">
+                    <div class="min-w-0">
+                        <button class="max-w-full truncate text-left text-sm font-medium underline decoration-dotted underline-offset-4" @click="dnsDomain = domain">
+                            {{ domain.name }}
+                        </button>
+                        <p class="mt-1 text-xs text-muted-foreground">{{ domain.mailboxes_count }} mailboxes · {{ domain.aliases_count }} aliases</p>
+                    </div>
+                    <div class="flex items-center justify-between gap-2">
+                        <label class="flex items-center gap-2 text-sm text-muted-foreground">
+                            <Switch :model-value="domain.is_active" @update:model-value="toggleActive(domain)" />
+                            {{ domain.is_active ? 'Active' : 'Disabled' }}
+                        </label>
+                        <Button variant="ghost" size="icon-sm" aria-label="Delete" @click="deleteTarget = domain">
+                            <Trash2Icon class="size-4 text-destructive" />
+                        </Button>
+                    </div>
+                </li>
+                <li v-if="domains.data.length === 0" class="p-6 text-center text-sm text-muted-foreground">No domains found.</li>
+            </ul>
+
+            <Table class="hidden sm:table">
                 <TableHeader>
                     <TableRow>
                         <SortableHeader field="name" :sort="query.sort" :direction="query.direction" @sort="sort">Domain</SortableHeader>

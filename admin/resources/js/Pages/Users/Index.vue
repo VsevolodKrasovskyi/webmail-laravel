@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue';
+import { createReusableTemplate } from '@vueuse/core';
 import { Head, router, useForm, usePage } from '@inertiajs/vue3';
 import UserController from '@/actions/App/Http/Controllers/UserController';
 import InvitationController from '@/actions/App/Http/Controllers/InvitationController';
@@ -27,6 +28,8 @@ const props = defineProps({
     domains: Array,
     mailboxes: Array,
 });
+
+const [DefineActions, ReuseActions] = createReusableTemplate();
 
 const page = usePage();
 const me = computed(() => page.props.auth.user);
@@ -125,6 +128,20 @@ function confirmDelete() {
 <template>
     <AppLayout>
         <Head title="Users" />
+        <DefineActions v-slot="{ user }">
+            <Button v-if="! user.is_admin" variant="ghost" size="icon-sm" title="Change access" @click="edit(user)">
+                <PencilIcon class="size-4" />
+            </Button>
+            <Button v-if="user.id !== me.id" variant="ghost" size="icon-sm" :title="user.is_admin ? 'Remove administrator rights' : 'Make administrator'" @click="askAdmin(user)">
+                <ShieldCheckIcon class="size-4" :class="user.is_admin ? 'text-primary' : ''" />
+            </Button>
+            <Button variant="ghost" size="icon-sm" title="Reset two-factor authentication" :disabled="! user.two_factor" @click="resetTarget = user">
+                <ShieldOffIcon class="size-4" />
+            </Button>
+            <Button v-if="user.id !== me.id" variant="ghost" size="icon-sm" title="Delete" @click="deleteTarget = user">
+                <Trash2Icon class="size-4 text-destructive" />
+            </Button>
+        </DefineActions>
         <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
             <h2 class="text-xl font-semibold">Users</h2>
             <Button @click="inviteOpen = true">
@@ -170,8 +187,8 @@ function confirmDelete() {
                     <TableRow>
                         <TableHead>User</TableHead>
                         <TableHead class="hidden sm:table-cell">Access</TableHead>
-                        <TableHead>Security</TableHead>
-                        <TableHead></TableHead>
+                        <TableHead class="hidden sm:table-cell">Security</TableHead>
+                        <TableHead class="hidden sm:table-cell"></TableHead>
                     </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -180,29 +197,25 @@ function confirmDelete() {
                             <span class="font-medium">{{ user.name }}</span>
                             <Badge v-if="user.is_admin" variant="secondary" class="ml-2">Admin</Badge>
                             <p class="text-xs text-muted-foreground">{{ user.email }}</p>
+                            <div class="mt-2 flex flex-wrap gap-1 sm:hidden">
+                                <Badge :variant="user.two_factor ? 'secondary' : 'outline'">{{ user.two_factor ? '2FA on' : '2FA off' }}</Badge>
+                                <Badge v-if="! user.verified" variant="outline">Unverified</Badge>
+                            </div>
+                            <div class="-ml-2 mt-1 flex sm:hidden">
+                                <ReuseActions :user="user" />
+                            </div>
                         </TableCell>
                         <TableCell class="hidden whitespace-normal break-all text-muted-foreground sm:table-cell">
                             {{ user.is_admin ? 'All domains and mailboxes' : accessText(user) }}
                         </TableCell>
-                        <TableCell>
+                        <TableCell class="hidden sm:table-cell">
                             <div class="flex flex-wrap gap-1">
                                 <Badge :variant="user.two_factor ? 'secondary' : 'outline'">{{ user.two_factor ? '2FA on' : '2FA off' }}</Badge>
                                 <Badge v-if="! user.verified" variant="outline">Unverified</Badge>
                             </div>
                         </TableCell>
-                        <TableCell class="whitespace-nowrap text-right">
-                            <Button v-if="! user.is_admin" variant="ghost" size="icon-sm" title="Change access" @click="edit(user)">
-                                <PencilIcon class="size-4" />
-                            </Button>
-                            <Button v-if="user.id !== me.id" variant="ghost" size="icon-sm" :title="user.is_admin ? 'Remove administrator rights' : 'Make administrator'" @click="askAdmin(user)">
-                                <ShieldCheckIcon class="size-4" :class="user.is_admin ? 'text-primary' : ''" />
-                            </Button>
-                            <Button variant="ghost" size="icon-sm" title="Reset two-factor authentication" :disabled="! user.two_factor" @click="resetTarget = user">
-                                <ShieldOffIcon class="size-4" />
-                            </Button>
-                            <Button v-if="user.id !== me.id" variant="ghost" size="icon-sm" title="Delete" @click="deleteTarget = user">
-                                <Trash2Icon class="size-4 text-destructive" />
-                            </Button>
+                        <TableCell class="hidden whitespace-nowrap text-right sm:table-cell">
+                            <ReuseActions :user="user" />
                         </TableCell>
                     </TableRow>
                     <TableEmpty v-if="users.length === 0" :colspan="4">No users yet.</TableEmpty>

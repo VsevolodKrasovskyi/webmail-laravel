@@ -151,9 +151,9 @@ onMounted(load);
             </form>
 
             <div>
-                <div class="min-h-[22rem] overflow-hidden rounded-xl border" :class="loading && contacts.length ? 'opacity-60 transition-opacity' : ''">
+                <div class="max-h-[45dvh] overflow-y-auto rounded-xl border sm:min-h-[22rem] sm:max-h-none sm:overflow-hidden" :class="loading && contacts.length ? 'opacity-60 transition-opacity' : ''">
                     <p v-if="loading && ! contacts.length" class="p-6 text-sm text-muted-foreground">Loading...</p>
-                    <div v-else-if="! contacts.length" class="flex h-[22rem] flex-col items-center justify-center gap-2 px-4 text-center text-sm text-muted-foreground">
+                    <div v-else-if="! contacts.length" class="flex h-44 flex-col items-center justify-center gap-2 px-4 text-center sm:h-[22rem] text-sm text-muted-foreground">
                         <UsersIcon class="size-8 text-muted-foreground/40" />
                         {{ search.trim() ? 'No contacts match your search.' : 'No contacts yet.' }}
                     </div>

@@ -254,7 +254,39 @@ function confirmDelete() {
         </div>
 
         <div class="rounded-xl border bg-card">
-            <Table>
+            <!-- Phones: one card per mailbox -->
+            <ul class="divide-y sm:hidden">
+                <li v-for="mailbox in mailboxes.data" :key="mailbox.id" class="space-y-3 p-4">
+                    <div class="flex items-center gap-3">
+                        <MailboxAvatar :email="mailbox.email" :name="mailbox.name" />
+                        <div class="min-w-0 flex-1">
+                            <p class="truncate text-sm font-medium">{{ mailbox.email }}</p>
+                            <p class="truncate text-xs text-muted-foreground">{{ mailbox.name ? `${mailbox.name} · ` : '' }}{{ mailbox.quota_mb }} MB</p>
+                        </div>
+                    </div>
+                    <div class="flex items-center justify-between gap-2">
+                        <label class="flex items-center gap-2 text-sm text-muted-foreground">
+                            <Switch v-if="mailbox.can_manage" :model-value="mailbox.is_active" @update:model-value="toggleActive(mailbox)" />
+                            {{ mailbox.is_active ? 'Active' : 'Disabled' }}
+                        </label>
+                        <div class="flex items-center gap-1">
+                            <Button variant="ghost" size="icon-sm" aria-label="Edit" @click="startEdit(mailbox)">
+                                <PencilIcon class="size-4" />
+                            </Button>
+                            <Button v-if="mailbox.can_manage" variant="ghost" size="icon-sm" aria-label="Delete" @click="deleteTarget = mailbox">
+                                <Trash2Icon class="size-4 text-destructive" />
+                            </Button>
+                            <Button v-if="webmailImpersonationEnabled" variant="outline" size="sm" class="ml-3 gap-1.5" @click="openWebmail(mailbox)">
+                                <InboxIcon class="size-4" />
+                                Open
+                            </Button>
+                        </div>
+                    </div>
+                </li>
+                <li v-if="mailboxes.data.length === 0" class="p-6 text-center text-sm text-muted-foreground">No mailboxes found.</li>
+            </ul>
+
+            <Table class="hidden sm:table">
                 <TableHeader>
                     <TableRow>
                         <SortableHeader field="email" :sort="query.sort" :direction="query.direction" @sort="sort">Email</SortableHeader>
