@@ -499,11 +499,18 @@ const swipeArmed = (t) => Math.abs(swipeOffset(t)) >= SWIPE_ACTION_PX;
 
 const swipeOffset = (t) => (swipe.value.key === t.key ? swipe.value.dx : 0);
 
-// In Trash a swipe to the left brings the message back, whatever is set for that side.
+// What a swipe does depends on the folder. Trash has fixed actions (right: delete for good, left:
+// restore). An action that makes no sense where the message already is (archive in Archive, anything
+// but cancelling for a queued message) is turned off instead of doing something odd.
 function swipeActionFor(direction, t) {
-    if (direction === 'left' && (t.latest.folder ?? currentFolder.value) === 'Trash') return 'restore';
+    const folder = t.latest.folder ?? currentFolder.value;
 
-    return swipeSettings.value[direction];
+    if (folder === 'Trash') return direction === 'right' ? 'delete' : 'restore';
+    if (folder === SCHEDULED) return direction === 'right' ? 'delete' : 'none';
+
+    const action = swipeSettings.value[direction];
+
+    return action === 'archive' && folder === 'Archive' ? 'none' : action;
 }
 
 function onSwipeStart(event, t) {
@@ -585,7 +592,7 @@ function runSwipeAction(action, t) {
 
     if (action === 'delete') swipeDelete(t);
     else if (action === 'restore') restore(items);
-    else if (action === 'archive') { if (folder !== 'Archive') bulk('move', items, { to: 'Archive' }); }
+    else if (action === 'archive') { if (folder !== 'Archive') archive(items); }
     else if (action === 'unread') bulk(t.unread ? 'read' : 'unread', items);
     else if (action === 'star') toggleStar(t.latest);
     else if (action === 'spam') bulk(folder === 'Junk' ? 'notspam' : 'spam', items);
@@ -604,6 +611,8 @@ function swipeDelete(t) {
 // Trash does not remember where a message came from, so it goes back to the Inbox.
 const restore = (items) => bulk('move', items, { to: 'INBOX' });
 const threadInTrash = computed(() => thread.value?.at(-1)?.folder === 'Trash');
+const archive = (items) => bulk('move', items, { to: 'Archive' });
+const canArchiveThread = computed(() => thread.value && ! ['Archive', 'Trash', 'Junk', SCHEDULED].includes(thread.value.at(-1).folder));
 
 const threadIsJunk = computed(() => thread.value?.at(-1)?.folder === 'Junk');
 const canReportSpam = computed(() => thread.value && ! [...OUTGOING, '__SCHEDULED__'].includes(thread.value.at(-1).folder));
@@ -902,6 +911,10 @@ onBeforeUnmount(() => {
                                 <Button v-if="threadInTrash" variant="outline" size="sm" class="gap-2 rounded-full max-sm:h-8 max-sm:px-3 max-sm:text-xs" @click="restore(thread.map(asItem))">
                                     <ArchiveRestoreIcon class="size-4" />
                                     Restore
+                                </Button>
+                                <Button v-if="canArchiveThread" variant="outline" size="sm" class="gap-2 rounded-full max-sm:h-8 max-sm:px-3 max-sm:text-xs" @click="archive(thread.map(asItem))">
+                                    <ArchiveIcon class="size-4" />
+                                    Archive
                                 </Button>
                                 <Button v-if="canReportSpam" variant="outline" size="sm" class="gap-1.5 rounded-full max-sm:h-7 max-sm:px-2.5 max-sm:text-xs" @click="reportSpam">
                                     <component :is="threadIsJunk ? ShieldCheckIcon : ShieldAlertIcon" class="size-4" />
