@@ -1,15 +1,14 @@
 <script setup>
-import { computed, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import DashboardController from '@/actions/App/Http/Controllers/DashboardController';
 import DomainController from '@/actions/App/Http/Controllers/DomainController';
 import MailboxController from '@/actions/App/Http/Controllers/MailboxController';
 import AliasController from '@/actions/App/Http/Controllers/AliasController';
 import ApiKeyController from '@/actions/App/Http/Controllers/ApiKeyController';
-import SettingsController from '@/actions/App/Http/Controllers/SettingsController';
+import ApiTokenController from '@/actions/App/Http/Controllers/ApiTokenController';
 import UserController from '@/actions/App/Http/Controllers/UserController';
 import WebmailController from '@/actions/App/Http/Controllers/WebmailController';
-import AuthenticatedSessionController from '@/actions/App/Http/Controllers/Auth/AuthenticatedSessionController';
-import { Link, usePage, router } from '@inertiajs/vue3';
+import { Link, usePage } from '@inertiajs/vue3';
 import { toast } from 'vue-sonner';
 import {
     LayoutDashboardIcon,
@@ -17,34 +16,91 @@ import {
     MailIcon,
     ArrowRightLeftIcon,
     UsersIcon,
-    SettingsIcon,
     KeyRoundIcon,
-    LogOutIcon,
+    TerminalIcon,
+    MenuIcon,
+    ChevronLeftIcon,
+    ChevronRightIcon,
 } from '@lucide/vue';
 import { Button } from '@/components/ui/button';
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
-import {
-    DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuLabel,
-    DropdownMenuSeparator, DropdownMenuItem,
-} from '@/components/ui/dropdown-menu';
+import AppSidebar from '@/components/AppSidebar.vue';
 import Sonner from '@/components/ui/sonner/Sonner.vue';
 
 const page = usePage();
 
-// Domains and Aliases are for those who manage a domain, Users for administrators.
-const nav = computed(() => {
+// Domains and Aliases are for those who manage a domain, the Administration group for administrators.
+const groups = computed(() => {
     const user = page.props.auth.user;
 
-    return [
+    const main = [
         { href: DashboardController.url(), label: 'Dashboard', icon: LayoutDashboardIcon },
         ...(user?.manages_domains ? [{ href: DomainController.index.url(), label: 'Domains', icon: GlobeIcon }] : []),
         // Webmail is opened from the Mailboxes list, so it keeps this item highlighted.
         { href: MailboxController.index.url(), also: [WebmailController.index.url()], label: 'Mailboxes', icon: MailIcon },
         ...(user?.manages_domains ? [{ href: AliasController.index.url(), label: 'Aliases', icon: ArrowRightLeftIcon }] : []),
-        ...(user?.is_admin ? [{ href: UserController.index.url(), label: 'Users', icon: UsersIcon }] : []),
-        ...(user?.is_admin ? [{ href: ApiKeyController.index.url(), label: 'API keys', icon: KeyRoundIcon }] : []),
     ];
+
+    const admin = user?.is_admin ? [
+        { href: UserController.index.url(), label: 'Users', icon: UsersIcon },
+        { href: ApiKeyController.index.url(), label: 'API keys', icon: KeyRoundIcon },
+        { href: ApiTokenController.index.url(), label: 'API access', icon: TerminalIcon },
+    ] : [];
+
+    return [
+        { label: null, items: main },
+        ...(admin.length ? [{ label: 'Administration', items: admin }] : []),
+    ].map((group) => ({ ...group, items: group.items.map((item) => ({ ...item, active: isActive(item) })) }));
 });
+
+// Phones: the sidebar is a drawer opened from the top bar. It closes after a navigation, on Escape and on a wide screen.
+const menuOpen = ref(false);
+
+// Desktop: the sidebar can shrink to icons. The choice is remembered in this browser.
+const STORAGE_KEY = 'sidebar-collapsed';
+
+function readCollapsed() {
+    try {
+        return localStorage.getItem(STORAGE_KEY) === '1';
+    } catch {
+        return false;
+    }
+}
+
+const collapsed = ref(readCollapsed());
+
+function toggleCollapsed() {
+    collapsed.value = ! collapsed.value;
+    try {
+        localStorage.setItem(STORAGE_KEY, collapsed.value ? '1' : '0');
+    } catch {
+        // Private mode or blocked storage: it just is not remembered.
+    }
+}
+
+function onKey(event) {
+    if (event.key === 'Escape') menuOpen.value = false;
+}
+
+function onResize() {
+    if (window.innerWidth >= 1024) menuOpen.value = false;
+}
+
+onMounted(() => {
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onResize);
+});
+
+onBeforeUnmount(() => {
+    window.removeEventListener('keydown', onKey);
+    window.removeEventListener('resize', onResize);
+    document.body.style.overflow = '';
+});
+
+watch(menuOpen, (open) => {
+    document.body.style.overflow = open ? 'hidden' : '';
+});
+
+watch(() => page.url, () => (menuOpen.value = false));
 
 watch(
     () => page.props.flash?.success,
@@ -70,105 +126,62 @@ function isActive(item) {
     ));
 }
 
-function logout() {
-    router.post(AuthenticatedSessionController.destroy());
-}
-
-function initials(email) {
-    if (! email) {
-        return '?';
-    }
-    return email.slice(0, 2).toUpperCase();
-}
 </script>
 
 <template>
     <div class="min-h-screen bg-background text-foreground">
-        <!-- Plain (uncolored) toasts in the bottom right. On phones they sit above the bottom tab bar. -->
-        <Sonner position="bottom-right" :mobile-offset="{ bottom: '5.5rem' }" />
+        <!-- Plain (uncolored) toasts in the bottom right. -->
+        <Sonner position="bottom-right" />
 
-        <!-- Top bar: brand and account on phones, brand, navigation and account from md up -->
-        <header class="sticky top-0 z-40 border-b bg-background/95 backdrop-blur supports-backdrop-filter:bg-background/60">
-            <div class="flex h-14 items-center gap-3 px-4 sm:px-6 md:gap-6">
-                <Link :href="DashboardController.url()" class="flex shrink-0 items-center gap-2.5">
-                    <span class="flex size-8 items-center justify-center rounded-lg bg-blue-600 text-white">
-                        <MailIcon class="size-4.5" />
-                    </span>
-                    <span class="text-base font-semibold">Mail Admin</span>
-                </Link>
-
-                <nav class="hidden min-w-0 flex-1 items-center gap-1 md:flex">
-                    <Link v-for="item in nav" :key="item.href" :href="item.href" class="shrink-0">
-                        <Button
-                            variant="ghost"
-                            size="sm"
-                            class="gap-2"
-                            :class="{ 'bg-accent text-accent-foreground': isActive(item) }"
-                        >
-                            <component :is="item.icon" class="size-4" />
-                            {{ item.label }}
-                        </Button>
-                    </Link>
-                </nav>
-                <div class="flex-1 md:hidden" />
-
-                <DropdownMenu>
-                    <DropdownMenuTrigger as-child>
-                        <button class="rounded-full outline-none ring-offset-background focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2" aria-label="Account">
-                            <Avatar class="size-9">
-                                <AvatarImage v-if="page.props.auth.user?.avatar" :src="page.props.auth.user.avatar" referrer-policy="no-referrer" alt="" />
-                                <AvatarFallback class="bg-primary text-xs text-primary-foreground">
-                                    {{ initials(page.props.auth.user?.email) }}
-                                </AvatarFallback>
-                            </Avatar>
-                        </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" class="w-64">
-                        <DropdownMenuLabel class="font-normal">
-                            <span class="block truncate text-sm font-medium text-foreground">{{ page.props.auth.user?.name }}</span>
-                            <span class="block truncate text-xs text-muted-foreground">{{ page.props.auth.user?.email }}</span>
-                        </DropdownMenuLabel>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem class="gap-2 py-2.5" @click="router.visit(SettingsController.show.url())">
-                            <SettingsIcon class="size-4" />
-                            Settings
-                        </DropdownMenuItem>
-                        <DropdownMenuItem class="gap-2 py-2.5" @click="logout">
-                            <LogOutIcon class="size-4" />
-                            Log out
-                        </DropdownMenuItem>
-                    </DropdownMenuContent>
-                </DropdownMenu>
-            </div>
+        <!-- Phones and tablets: top bar with the menu button -->
+        <header class="sticky top-0 z-40 flex h-14 items-center gap-2 border-b bg-background/95 px-2 backdrop-blur supports-backdrop-filter:bg-background/60 lg:hidden">
+            <Button variant="ghost" size="icon" aria-label="Open menu" @click="menuOpen = true">
+                <MenuIcon class="size-5" />
+            </Button>
+            <Link :href="DashboardController.url()" class="flex items-center gap-2.5">
+                <span class="flex size-7 items-center justify-center rounded-lg bg-blue-600 text-white">
+                    <MailIcon class="size-4" />
+                </span>
+                <span class="text-base font-semibold">Mail Admin</span>
+            </Link>
         </header>
 
-        <main class="px-3 py-4 pb-24 sm:px-6 sm:py-8 md:pb-8">
+        <Transition
+            enter-active-class="transition-opacity duration-300 ease-out"
+            leave-active-class="transition-opacity duration-300 ease-in"
+            enter-from-class="opacity-0"
+            leave-to-class="opacity-0"
+        >
+            <div v-if="menuOpen" class="fixed inset-0 z-50 bg-black/50 lg:hidden" @click="menuOpen = false" />
+        </Transition>
+
+        <!-- One sidebar: a fixed column from lg up, a slide-in drawer below -->
+        <aside
+            class="fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] border-r bg-background transition-[transform,translate,visibility,width] duration-300 ease-out lg:z-30 lg:duration-200 lg:max-w-none lg:translate-x-0"
+            :class="[
+                menuOpen ? 'translate-x-0' : '-translate-x-full max-lg:invisible',
+                collapsed ? 'lg:w-16' : 'lg:w-56',
+            ]"
+        >
+            <AppSidebar :groups="groups" :collapsed="collapsed" />
+
+            <!-- Desktop only: a round handle on the edge of the sidebar -->
+            <button
+                type="button"
+                class="absolute -right-3.5 top-1/2 z-10 hidden size-7 -translate-y-1/2 items-center justify-center rounded-full border bg-background text-muted-foreground shadow-sm transition-colors hover:bg-accent hover:text-foreground lg:flex"
+                :title="collapsed ? 'Expand menu' : 'Collapse menu'"
+                :aria-label="collapsed ? 'Expand menu' : 'Collapse menu'"
+                @click="toggleCollapsed"
+            >
+                <component :is="collapsed ? ChevronRightIcon : ChevronLeftIcon" class="size-4" />
+            </button>
+        </aside>
+
+        <main
+            class="px-3 py-4 pb-6 transition-[padding] duration-200 motion-reduce:transition-none sm:px-6 sm:py-8 lg:pr-8"
+            :class="collapsed ? 'lg:pl-[calc(4rem+2rem)]' : 'lg:pl-[calc(14rem+2rem)]'"
+        >
             <slot />
         </main>
-
-        <!-- Phones: main navigation as a bottom tab bar, within thumb reach -->
-        <nav
-            class="fixed inset-x-0 bottom-0 z-40 border-t bg-background/95 pb-[env(safe-area-inset-bottom)] backdrop-blur supports-backdrop-filter:bg-background/80 md:hidden"
-            aria-label="Main"
-        >
-            <div class="grid" :style="{ gridTemplateColumns: `repeat(${nav.length}, minmax(0, 1fr))` }">
-                <Link
-                    v-for="item in nav"
-                    :key="item.href"
-                    :href="item.href"
-                    class="flex flex-col items-center gap-1 px-1 pb-2 pt-2.5 text-[11px] font-medium transition-colors"
-                    :class="isActive(item) ? 'text-primary' : 'text-muted-foreground'"
-                    :aria-current="isActive(item) ? 'page' : undefined"
-                >
-                    <span
-                        class="flex h-7 w-12 items-center justify-center rounded-full transition-colors"
-                        :class="isActive(item) ? 'bg-accent' : ''"
-                    >
-                        <component :is="item.icon" class="size-5" />
-                    </span>
-                    {{ item.label }}
-                </Link>
-            </div>
-        </nav>
     </div>
 </template>

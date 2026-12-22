@@ -68,8 +68,7 @@ class MailboxController extends Controller
         $data = $request->validate([
             'email' => [
                 'required', 'email', 'max:255',
-                // Plain local part only: letters, digits and . _ + - (no quotes, spaces or other tricks).
-                'regex:/^[a-z0-9](?:[a-z0-9._+-]*[a-z0-9])?@[a-z0-9.-]+$/',
+                'regex:'.Mailbox::EMAIL_REGEX,
                 'unique:mailboxes,email',
             ],
             'password' => ['required', 'string', 'min:8'],

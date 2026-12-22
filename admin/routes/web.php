@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\AliasController;
 use App\Http\Controllers\ApiKeyController;
+use App\Http\Controllers\ApiTokenController;
 use App\Http\Controllers\Auth\AcceptInvitationController;
 use App\Http\Controllers\Auth\AuthenticatedSessionController;
 use App\Http\Controllers\Auth\EmailVerificationController;
@@ -84,6 +85,9 @@ Route::middleware(['auth', 'verified', 'two-factor'])->group(function () {
         Route::post('/api-keys', [ApiKeyController::class, 'store'])->name('api-keys.store');
         Route::post('/api-keys/{apiKey}/test', [ApiKeyController::class, 'test'])->name('api-keys.test');
         Route::delete('/api-keys/{apiKey}', [ApiKeyController::class, 'destroy'])->name('api-keys.destroy');
+        Route::get('/api-tokens', [ApiTokenController::class, 'index'])->name('api-tokens.index');
+        Route::post('/api-tokens', [ApiTokenController::class, 'store'])->name('api-tokens.store');
+        Route::delete('/api-tokens/{apiToken}', [ApiTokenController::class, 'destroy'])->name('api-tokens.destroy');
         Route::put('/users/{user}/admin', [UserController::class, 'setAdmin'])->name('users.admin');
         Route::post('/users/{user}/two-factor-reset', [UserController::class, 'resetTwoFactor'])->name('users.two-factor-reset');
         Route::delete('/users/{user}', [UserController::class, 'destroy'])->name('users.destroy');

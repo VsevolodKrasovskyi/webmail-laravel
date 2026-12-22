@@ -954,7 +954,7 @@ onBeforeUnmount(() => {
             <Button
                 v-if="! thread && ! loadingThread"
                 size="lg"
-                class="fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] right-4 z-30 gap-2 rounded-full px-5 shadow-lg md:hidden"
+                class="fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] right-4 z-30 gap-2 rounded-full px-5 shadow-lg md:hidden"
                 @click="openCompose()"
             >
                 <PenSquareIcon class="size-4" />
@@ -1334,7 +1334,7 @@ onBeforeUnmount(() => {
                             </div>
                         </div>
 
-                        <div v-if="thread.at(-1).folder !== SCHEDULED" class="fixed inset-x-0 bottom-[calc(3.6rem+env(safe-area-inset-bottom))] z-30 flex items-center justify-center gap-2 border-t bg-background px-2 pb-4 pt-2 sm:hidden">
+                        <div v-if="thread.at(-1).folder !== SCHEDULED" class="fixed inset-x-0 bottom-0 z-30 flex items-center justify-center gap-2 border-t bg-background px-2 pb-4 pt-2 sm:hidden">
                             <ReuseThreadActions />
                         </div>
                     </template>

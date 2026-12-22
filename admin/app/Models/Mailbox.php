@@ -11,6 +11,9 @@ class Mailbox extends Model
 {
     use HasFactory;
 
+    /** Plain local part only: letters, digits and . _ + - (no quotes, spaces or other tricks). */
+    public const EMAIL_REGEX = '/^[a-z0-9](?:[a-z0-9._+-]*[a-z0-9])?@[a-z0-9.-]+$/';
+
     protected $fillable = [
         'domain_id',
         'email',
